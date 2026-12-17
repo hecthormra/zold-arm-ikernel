@@ -5,11 +5,12 @@
 //! Não afirmar compatibilidade Metal sem implementação real.
 
 /// Tipo de backend gráfico disponível.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GraphicsBackend {
     Vulkan,
     OpenGLES,
     CPU,
+    #[default]
     None,
 }
 

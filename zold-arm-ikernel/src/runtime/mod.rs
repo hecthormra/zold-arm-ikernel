@@ -11,6 +11,7 @@ pub mod shm;
 pub use trap::TrapDispatcher;
 pub use process::GuestProcess;
 pub use shm::SharedArena;
+use crate::monitor::{MetricsCollector, SharedMetrics};
 
 /// Configuração do runtime.
 #[derive(Clone)]
@@ -36,6 +37,8 @@ pub struct Runtime {
     arena: SharedArena,
     trap_dispatcher: TrapDispatcher,
     processes: Vec<GuestProcess>,
+    metrics: MetricsCollector,
+    shared_metrics: Option<SharedMetrics>,
 }
 
 impl Runtime {
@@ -47,11 +50,31 @@ impl Runtime {
         let max_proc = config.max_guest_processes;
         let arena = SharedArena::new(config.shared_arena_size);
         let trap_dispatcher = TrapDispatcher::new(config.enable_seccomp);
+        let mut metrics = MetricsCollector::new();
+        metrics.set_shared_arena(config.shared_arena_size as u64, 0);
         Self {
             config,
             arena,
             trap_dispatcher,
             processes: Vec::with_capacity(max_proc),
+            metrics,
+            shared_metrics: None,
+        }
+    }
+
+    pub fn with_shared_metrics(config: RuntimeConfig, shared: SharedMetrics) -> Self {
+        let max_proc = config.max_guest_processes;
+        let arena = SharedArena::new(config.shared_arena_size);
+        let trap_dispatcher = TrapDispatcher::new(config.enable_seccomp);
+        let mut metrics = MetricsCollector::new();
+        metrics.set_shared_arena(config.shared_arena_size as u64, 0);
+        Self {
+            config,
+            arena,
+            trap_dispatcher,
+            processes: Vec::with_capacity(max_proc),
+            metrics,
+            shared_metrics: Some(shared),
         }
     }
 
@@ -70,12 +93,36 @@ impl Runtime {
         Some(pid)
     }
 
-    pub fn dispatch_trap(&self, syscall_number: u64, args: [u64; 6]) -> u64 {
+    pub fn dispatch_trap(&mut self, syscall_number: u64, args: [u64; 6]) -> u64 {
+        self.metrics.record_trap();
+        // Registra syscall se for BSD (números 1-500 aproximadamente)
+        if syscall_number > 0 && syscall_number < 500 {
+            self.metrics.record_syscall();
+        }
         self.trap_dispatcher.dispatch(syscall_number, args)
     }
 
     pub fn arena(&self) -> &SharedArena {
         &self.arena
+    }
+
+    pub fn metrics(&self) -> &MetricsCollector {
+        &self.metrics
+    }
+
+    pub fn metrics_mut(&mut self) -> &mut MetricsCollector {
+        &mut self.metrics
+    }
+
+    pub fn shared_metrics(&self) -> Option<&SharedMetrics> {
+        self.shared_metrics.as_ref()
+    }
+
+    pub fn sync_shared_metrics(&self) {
+        if let Some(shared) = &self.shared_metrics {
+            let mut guard = shared.write();
+            *guard = self.metrics.clone();
+        }
     }
 }
 
