@@ -128,3 +128,31 @@ Antes de implementar:
 6. Implemente somente a primeira etapa após validar as dependências.
 
 **Resultado esperado:** um runtime experimental, modular e otimizado de compatibilidade iOS sobre Android ARM64, com aceleração gráfica quando disponível.
+
+## 11. Userland iOS
+
+O ZOLD ARM executa o **userland iOS** (não modificado) sobre Android ARM64. O userland não é incluído no repositório — deve ser obtido legalmente pelo usuário (extraído do próprio dispositivo iOS ou de firmware oficial da Apple).
+
+### Componentes do userland iOS necessários
+
+- **launchd** — init do iOS (PID 1)
+- **SpringBoard** — shell e launcher do iOS
+- **dyld** — linkedor dinâmico
+- **Shared Cache** — cache de bibliotecas do sistema (CoreFoundation, UIKit, libdispatch, etc.)
+- **Frameworks Apple** — UIKit, Foundation, CoreGraphics, CoreAnimation, Metal, IOKit, etc.
+- **Aplicativos IPA** — apps do usuário (apenas builds não criptografados)
+
+### Preparação do userland (pipeline fwprep)
+
+Para preparar o userland iOS, será necessário implementar um pipeline similar ao `tools/fwprep` do iDroid:
+
+1. **Baixar IPSW** da Apple (firmware oficial do iPhone)
+2. **Extrair** imagens AEA/APFS do IPSW
+3. **Preparar dyld shared cache** — rebase em slide 0, reescrever acessos a thread-pointer
+4. **Gerar registro IOKit** a partir da device tree
+5. **Criar Data volume** — personas, estado do Setup Assistant, disco APFS esparsos
+6. **Registrar jobs launchd**
+
+### Aviso legal
+
+O ZOLD ARM **não inclui** código, binários, bibliotecas ou firmware da Apple (XNU, dyld, libdispatch, CoreFoundation, etc.). O userland iOS é de propriedade da Apple e deve ser obtido legalmente pelo usuário, respeitando os termos de licença da Apple.
