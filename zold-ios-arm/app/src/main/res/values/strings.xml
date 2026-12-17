@@ -1,4 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">ZOLD iOS ARM</string>
+    <string name="runtime_stopped">Runtime parado</string>
+    <string name="runtime_running">Runtime em execução</string>
+    <string name="runtime_starting">Iniciando runtime…</string>
+    <string name="runtime_stopping">Encerrando runtime…</string>
+    <string name="btn_start">Iniciar Runtime</string>
+    <string name="btn_stop">Encerrar Runtime</string>
+    <string name="btn_restart">Reiniciar</string>
+    <string name="section_logs">Logs de Inicialização</string>
+    <string name="section_gpu">Estado da GPU</string>
+    <string name="section_apps">Aplicativos Compatíveis</string>
+    <string name="gpu_none">Nenhuma GPU detectada</string>
+    <string name="gpu_vulkan">Vulkan disponível</string>
+    <string name="gpu_opengles">OpenGL ES disponível</string>
+    <string name="gpu_cpu">Renderização por CPU (fallback)</string>
+    <string name="log_clear">Limpar logs</string>
+    <string name="log_empty">Nenhum log disponível</string>
+    <string name="app_none">Nenhum aplicativo compatível instalado</string>
+    <string name="menu_settings">Configurações</string>
+    <string name="menu_about">Sobre</string>
+    <string name="about_title">Sobre ZOLD iOS ARM</string>
+    <string name="about_text">Runtime experimental de compatibilidade iOS sobre Android ARM64.\n\nEtapa 8 do roadmap: aplicativo Android.\nLicença: GPL-3.0-or-later</string>
 </resources>
