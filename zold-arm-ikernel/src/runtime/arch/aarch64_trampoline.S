@@ -112,17 +112,6 @@ guest_context: .skip REGS_SIZE
 .endm
 
 // Helper para load PC (offset 256 > 255)
-.macro LDR_PC base, reg_dest
-    add x16, \base, #REG_PC
-    ldr \reg_dest, [x16]
-.endm
-
-// Helper para store/load com offset > 255 (PC, PSTATE)
-.macro STR_OFFSET reg, base, offset
-    add x16, \base, #\offset
-    str \reg, [x16]
-.endm
-
 .macro LDR_OFFSET reg, base, offset
     add x16, \base, #\offset
     ldr \reg, [x16]
@@ -130,45 +119,57 @@ guest_context: .skip REGS_SIZE
 
 // ============================================================
 // guest_enter: salva host, carrega guest, salta para guest
-// Retorna quando guest executa brk #0x80 (SIGTRAP handler restaura host)
 // x0 = &guest_regs, x1 = &host_regs
-// Retorna: x0 = 0 (syscall), x0 = 1 (exit), x0 = -1 (erro)
+// Retorna: x0 = 0 (syscall pendente) quando signal handler restaura host
 // ============================================================
 guest_enter:
     // Salvar registradores host (x1 = host_ctx)
     SAVE_REGS x1
-    
+
     // Salvar PC de retorno (label 2) e PSTATE no host_ctx
     adr x2, 2f
     mrs x3, spsr_el1
     STR_PC_PSTATE x2, x3, x1
-    
+
+    // Salvar ponteiro guest_ctx na stack (sobrevive ao LOAD_REGS que clobbera todos x0-x30)
+    stp xzr, xzr, [sp, #-16]!
+    str x0, [sp]
+
 1:  // Ponto de entrada do guest
-    mov x17, x0           // Salvar ponteiro guest_ctx (x17 = scratch IP0)
     LOAD_REGS x0          // Carregar registradores guest (clobber x0-x30, sp)
-    LDR_OFFSET x2, x17, REG_PC  // Carregar PC guest do ponteiro salvo
+    ldr x17, [sp]         // Recuperar ponteiro guest_ctx da stack
+    add sp, sp, #16       // Desalocar stack
+    LDR_OFFSET x2, x17, REG_PC  // Carregar PC guest do contexto salvo
     br x2                 // Saltar para PC guest
-    
+
 2:  // Retorna aqui após SIGTRAP handler restaurar registradores host
     mov x0, #0            // Retornar 0 = syscall pendente
     ret
 
 // ============================================================
-// guest_exit_syscall: salva guest, restaura host, salta para host PC
+// guest_exit_syscall: salva host, carrega guest, salta para guest
+// Chamado após tratar syscall no Rust para voltar ao guest.
 // x0 = &guest_regs, x1 = &host_regs
+// Não retorna (salta para guest PC).
 // ============================================================
 guest_exit_syscall:
-    // Salvar registradores guest atuais (x0 = guest_ctx)
-    SAVE_REGS x0
-    // PC atual (depois do brk #0x80)
-    adr x2, 2f
-    mrs x3, spsr_el1
-    STR_PC_PSTATE x2, x3, x0
-2:
-    mov x17, x1           // Salvar ponteiro host_ctx
-    LOAD_REGS x1          // Restaurar registradores host
-    LDR_OFFSET x2, x17, REG_PC  // Carregar PC host
-    br x2                 // Saltar para host PC
+    // Salvar registradores host atuais no host_ctx (x1)
+    SAVE_REGS x1
+
+    // Salvar ponteiro host_ctx na stack (sobrevive ao LOAD_REGS)
+    stp xzr, xzr, [sp, #-16]!
+    str x1, [sp]
+
+    // Carregar registradores guest do guest_ctx (x0)
+    LOAD_REGS x0
+
+    // Recuperar ponteiro host_ctx da stack (não precisa mais, mas desalocar)
+    ldr x17, [sp]
+    add sp, sp, #16
+
+    // Carregar PC guest do contexto guest
+    LDR_OFFSET x2, x0, REG_PC
+    br x2                 // Saltar para PC guest (não retorna)
 
 // ============================================================
 // Funções auxiliares para uso direto do Rust
@@ -186,8 +187,16 @@ guest_save_host_regs:
 
 // Restaura registradores host do buffer
 // void guest_restore_host_regs(void* host_ctx);
+// Não retorna (salta para host PC salvo no contexto).
 guest_restore_host_regs:
-    mov x17, x0               // Salvar ponteiro host_ctx
+    // Salvar ponteiro host_ctx na stack (sobrevive ao LOAD_REGS)
+    stp xzr, xzr, [sp, #-16]!
+    str x0, [sp]
+
     LOAD_REGS x0              // Restaurar registradores host
-    LDR_OFFSET x1, x17, REG_PC  // Carregar PC host
-    br x1                     // Saltar para host PC
+
+    ldr x1, [sp]              // Recuperar ponteiro host_ctx da stack
+    add sp, sp, #16           // Desalocar stack
+
+    LDR_OFFSET x1, x1, REG_PC // Carregar PC host
+    br x1                     // Saltar para host PC (não retorna)

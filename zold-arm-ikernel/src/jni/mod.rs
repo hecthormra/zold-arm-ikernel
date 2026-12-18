@@ -143,10 +143,7 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_runGuestIteration(
     runtime.trampoline.guest_regs.x[0] = result;
     runtime.trampoline.guest_regs.pc += 4;
     
-    // Retornar ao guest
-    runtime.trampoline.return_to_guest();
-    
-    0 // continua
+    0 // continua (Kotlin chama runGuestIteration novamente para voltar ao guest)
 }
 
 /// Inicializa handlers de sinal e patch de syscalls.
