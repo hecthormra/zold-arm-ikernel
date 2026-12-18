@@ -134,7 +134,7 @@ guest_enter:
 
     // Salvar PC de retorno (label 2) e PSTATE no host_ctx (x1 = ponteiro)
     adr x2, 2f
-    mrs x3, spsr_el1
+    mrs x3, nzcv
     str x2, [x1, #REG_PC]
     str x3, [x1, #REG_PSTATE]
 
@@ -182,7 +182,7 @@ guest_exit_syscall:
 guest_save_host_regs:
     SAVE_REGS x0              // x0 = host_ctx
     adr x1, 1f
-    mrs x2, spsr_el1
+    mrs x2, nzcv
     str x1, [x0, #REG_PC]
     str x2, [x0, #REG_PSTATE]
 1:

@@ -206,10 +206,18 @@ fn find_mcontext_offset(uc: *mut libc::c_void) -> Option<usize> {
 }
 
 /// Valida se `mcontext_offset` aponta para um sigcontext válido (PC != 0).
+/// Posições (em u64, contadas a partir de `regs[0]`) dos campos de `struct sigcontext`
+/// do Linux ARM64: `fault_address` (8 bytes), `regs[31]`, `sp`, `pc`, `pstate`, `__reserved`.
+/// Depois de `regs[0..31]` vêm sp=31, pc=32, pstate=33; `__reserved` (cabeçalho do contexto
+/// FP/SIMD que o kernel valida no sigreturn) começa em 34 e NUNCA deve ser sobrescrito.
+const SC_SP: usize = 31;
+const SC_PC: usize = 32;
+const SC_PSTATE: usize = 33;
+
 unsafe fn try_validate_at(uc: *mut libc::c_void, mcontext_offset: usize) -> bool {
     let sigcontext = uc.byte_add(mcontext_offset) as *const u64;
     let regs_ptr = sigcontext.byte_add(8) as *const u64;
-    let pc = *regs_ptr.add(33);
+    let pc = *regs_ptr.add(SC_PC);
     pc != 0
 }
 
@@ -228,9 +236,9 @@ unsafe fn restore_host_in_ucontext(
     for i in 0..31 {
         regs_ptr.add(i).write(host.x[i]);
     }
-    regs_ptr.add(32).write(host.sp);
-    regs_ptr.add(33).write(host.pc);
-    regs_ptr.add(34).write(host.pstate);
+    regs_ptr.add(SC_SP).write(host.sp);
+    regs_ptr.add(SC_PC).write(host.pc);
+    regs_ptr.add(SC_PSTATE).write(host.pstate);
 }
 
 /// Extrai registradores ARM64 do ucontext_t (Linux/Android bionic).
@@ -256,13 +264,13 @@ unsafe fn try_extract_at(uc: *mut libc::c_void, mcontext_offset: usize) -> Optio
 
     // Validar: PC não deve ser zero (seria um contexto inválido)
     // regs[0..31] = offsets 8..248 (8*31=248)
-    // sp = offset 256 = regs_ptr.add(32)
-    // pc = offset 264 = regs_ptr.add(33)
-    // pstate = offset 272 = regs_ptr.add(34)
+    // sp = offset 256 = regs_ptr.add(31)
+    // pc = offset 264 = regs_ptr.add(32)
+    // pstate = offset 272 = regs_ptr.add(33)
 
-    let sp = *regs_ptr.add(32);
-    let pc = *regs_ptr.add(33);
-    let pstate = *regs_ptr.add(34);
+    let sp = *regs_ptr.add(SC_SP);
+    let pc = *regs_ptr.add(SC_PC);
+    let pstate = *regs_ptr.add(SC_PSTATE);
 
     if pc == 0 {
         return None; // Contexto inválido
@@ -344,5 +352,29 @@ mod tests {
         // brk #0x80 = 0xd4201001
         assert_eq!(0xd4001001u32, 0xd4001001);
         assert_eq!(0xd4201001u32, 0xd4201001);
+    }
+
+    #[test]
+    fn test_sigcontext_indices_nao_tocam_reserved() {
+        // Simula um sigcontext: fault_address + regs[31] + sp + pc + pstate + __reserved
+        let mut sc = [0u64; 1 + 31 + 3 + 4];
+        let reserved_magic = 0x4650_8001u64; // FPSIMD_MAGIC: não pode ser alterado
+        sc[1 + 34] = reserved_magic;
+        sc[1 + SC_PC] = 0x1000;
+        let mut host = RegContext::new();
+        host.sp = 0x7000;
+        host.pc = 0x2000;
+        host.pstate = 0x6000_0000;
+        host.x[19] = 0x1919;
+        // ucontext falso: mcontext começa no offset 0 do buffer (mcontext_offset = 0)
+        let uc = sc.as_mut_ptr() as *mut libc::c_void;
+        unsafe { restore_host_in_ucontext(uc, 0, &host) };
+        assert_eq!(sc[1 + SC_SP], 0x7000);
+        assert_eq!(sc[1 + SC_PC], 0x2000);
+        assert_eq!(sc[1 + SC_PSTATE], 0x6000_0000);
+        assert_eq!(sc[1 + 19], 0x1919);
+        assert_eq!(sc[1 + 34], reserved_magic, "__reserved foi sobrescrito");
+        let got = unsafe { try_extract_at(uc, 0) }.unwrap();
+        assert_eq!((got.sp, got.pc, got.pstate), (0x7000, 0x2000, 0x6000_0000));
     }
 }
