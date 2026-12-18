@@ -7,6 +7,19 @@ use crate::memory::guest::{GuestMemory, GuestMemError};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 
+/// Obtém o valor de errno de forma portável (Linux/Android).
+#[inline]
+fn get_errno() -> i32 {
+    #[cfg(target_os = "android")]
+    {
+        unsafe { *libc::__errno() }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        unsafe { *libc::__errno_location() }
+    }
+}
+
 /// Números de syscall BSD (arm64 Darwin, aproximados de XNU).
 pub const SYS_EXIT: u64 = 1;
 pub const SYS_READ: u64 = 3;
@@ -107,7 +120,7 @@ impl Bsd {
         let mut buf = vec![0u8; nbyte];
         let n = unsafe { libc::read(host_fd, buf.as_mut_ptr() as *mut libc::c_void, nbyte) };
         if n < 0 {
-            return unsafe { -*libc::__errno_location() as u64 };
+            return get_errno() as u64;
         }
 
         // Copiar para memória do guest
@@ -135,7 +148,7 @@ impl Bsd {
 
         let n = unsafe { libc::write(host_fd, buf.as_ptr() as *const libc::c_void, nbyte) };
         if n < 0 {
-            return unsafe { -*libc::__errno_location() as u64 };
+            return get_errno() as u64;
         }
 
         n as u64
@@ -148,9 +161,9 @@ impl Bsd {
             Err(_) => return -14i64 as u64, // EFAULT
         };
 
-        let fd = unsafe { libc::open(path.as_ptr() as *const i8, flags, mode) };
+        let fd = unsafe { libc::open(path.as_ptr() as *const libc::c_char, flags, mode) };
         if fd < 0 {
-            return unsafe { -*libc::__errno_location() as u64 };
+            return get_errno() as u64;
         }
 
         // Alocar fd do guest na tabela
@@ -170,7 +183,7 @@ impl Bsd {
 
         let ret = unsafe { libc::close(host_fd) };
         if ret < 0 {
-            return unsafe { -*libc::__errno_location() as u64 };
+            return get_errno() as u64;
         }
 
         // Remover da tabela
@@ -195,7 +208,7 @@ impl Bsd {
 
         let ret = unsafe { libc::lseek(host_fd, offset, whence) };
         if ret < 0 {
-            return unsafe { -*libc::__errno_location() as u64 };
+            return get_errno() as u64;
         }
 
         ret as u64

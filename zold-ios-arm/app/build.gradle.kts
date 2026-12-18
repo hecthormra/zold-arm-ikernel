@@ -20,13 +20,6 @@ android {
         ndk {
             abiFilters.add("arm64-v8a")
         }
-        
-        externalNativeBuild {
-            cmake {
-                cppFlags.add("-std=c++17")
-                arguments.add("-DANDROID_STL=c++_shared")
-            }
-        }
     }
 
     buildTypes {
@@ -46,20 +39,6 @@ android {
 
     buildFeatures {
         viewBinding = true
-    }
-
-    externalNativeBuild {
-        cmake {
-            path("CMakeLists.txt")
-            version("3.18.1")
-        }
-    }
-    
-    // Empacotar bibliotecas nativas
-    packagingOptions {
-        jniLibs {
-            useLegacyPackaging = true
-        }
     }
 }
 

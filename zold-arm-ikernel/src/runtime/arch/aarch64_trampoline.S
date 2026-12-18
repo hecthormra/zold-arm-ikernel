@@ -9,52 +9,53 @@
 .global guest_save_host_regs
 .global guest_restore_host_regs
 
-// Estrutura de registradores (33 registradores: x0-x30, sp, pc, pstate)
-.struct 0
-REG_X0:    .quad 0
-REG_X1:    .quad 0
-REG_X2:    .quad 0
-REG_X3:    .quad 0
-REG_X4:    .quad 0
-REG_X5:    .quad 0
-REG_X6:    .quad 0
-REG_X7:    .quad 0
-REG_X8:    .quad 0
-REG_X9:    .quad 0
-REG_X10:   .quad 0
-REG_X11:   .quad 0
-REG_X12:   .quad 0
-REG_X13:   .quad 0
-REG_X14:   .quad 0
-REG_X15:   .quad 0
-REG_X16:   .quad 0
-REG_X17:   .quad 0
-REG_X18:   .quad 0
-REG_X19:   .quad 0
-REG_X20:   .quad 0
-REG_X21:   .quad 0
-REG_X22:   .quad 0
-REG_X23:   .quad 0
-REG_X24:   .quad 0
-REG_X25:   .quad 0
-REG_X26:   .quad 0
-REG_X27:   .quad 0
-REG_X28:   .quad 0
-REG_X29:   .quad 0  // FP
-REG_X30:   .quad 0  // LR
-REG_SP:    .quad 0
-REG_PC:    .quad 0
-REG_PSTATE: .quad 0
-REGS_SIZE = .
+// Offsets no RegContext (33 registradores * 8 bytes = 264 bytes)
+// x0-x30: 0-240, sp: 248, pc: 256, pstate: 264
+#define REG_X0    0
+#define REG_X1    8
+#define REG_X2    16
+#define REG_X3    24
+#define REG_X4    32
+#define REG_X5    40
+#define REG_X6    48
+#define REG_X7    56
+#define REG_X8    64
+#define REG_X9    72
+#define REG_X10   80
+#define REG_X11   88
+#define REG_X12   96
+#define REG_X13   104
+#define REG_X14   112
+#define REG_X15   120
+#define REG_X16   128
+#define REG_X17   136
+#define REG_X18   144
+#define REG_X19   152
+#define REG_X20   160
+#define REG_X21   168
+#define REG_X22   176
+#define REG_X23   184
+#define REG_X24   192
+#define REG_X25   200
+#define REG_X26   208
+#define REG_X27   216
+#define REG_X28   224
+#define REG_X29   232
+#define REG_X30   240
+#define REG_SP    248
+#define REG_PC    256
+#define REG_PSTATE 264
+#define REGS_SIZE 272
 
-// Variáveis globais para contextos
-.section .bss
+// Variáveis globais para contextos (em .data para permitir acesso)
+.section .data
 .global host_context
 .global guest_context
 host_context: .skip REGS_SIZE
 guest_context: .skip REGS_SIZE
 
 // Macro para salvar 31 registradores + sp
+// x0-x30 via STP/STR (offsets 0-240), sp via MOV+STR (offset 248)
 .macro SAVE_REGS base
     stp x0, x1, [\base, #REG_X0]
     stp x2, x3, [\base, #REG_X2]
@@ -72,7 +73,10 @@ guest_context: .skip REGS_SIZE
     stp x26, x27, [\base, #REG_X26]
     stp x28, x29, [\base, #REG_X28]
     str x30, [\base, #REG_X30]
-    str sp, [\base, #REG_SP]
+    // sp: mover para x16, depois store (sp não pode ser operand de STR/LDR)
+    mov x16, sp
+    add x17, \base, #REG_SP
+    str x16, [x17]
 .endm
 
 // Macro para restaurar 31 registradores + sp
@@ -93,7 +97,23 @@ guest_context: .skip REGS_SIZE
     ldp x26, x27, [\base, #REG_X26]
     ldp x28, x29, [\base, #REG_X28]
     ldr x30, [\base, #REG_X30]
-    ldr sp, [\base, #REG_SP]
+    // sp: load para x16, depois MOV para sp
+    add x16, \base, #REG_SP
+    ldr x16, [x16]
+    mov sp, x16
+.endm
+
+// Helper para store/load PC e PSTATE (offsets 256, 264 > 255)
+.macro STR_PC_PSTATE reg_pc, reg_pstate, base
+    add x16, \base, #REG_PC
+    str \reg_pc, [x16]
+    add x16, \base, #REG_PSTATE
+    str \reg_pstate, [x16]
+.endm
+
+.macro LDR_PC base, reg_dest
+    add x16, \base, #REG_PC
+    ldr \reg_dest, [x16]
 .endm
 
 // ============================================================
@@ -108,23 +128,20 @@ guest_enter:
     
     // Salvar PC (próxima instrução após chamada) e PSTATE
     adr x2, 1f
-    str x2, [x1, #REG_PC]
-    mrs x2, spsr_el1
-    str x2, [x1, #REG_PSTATE]
+    mrs x3, spsr_el1
+    STR_PC_PSTATE x2, x3, x1
 1:
     
     // Carregar registradores guest
     LOAD_REGS x0
     
     // Carregar PC guest e saltar
-    ldr x2, [x0, #REG_PC]
+    LDR_PC x0, x2
     br x2
     
     // ===== RETORNA AQUI APÓS SIGTRAP HANDLER RESTAURAR HOST =====
     // Se chegamos aqui, o signal handler restaurou os registradores host
     // e retornou. Agora x0-x30, sp são os do host.
-    // Verificar se guest quer syscall (x8 = número syscall ARM64)
-    // Convenção: guest coloca syscall number em x8 antes de brk #0x80
     
     // Retornar para Rust: x0 = 0 indica syscall pendente
     mov x0, #0
@@ -137,15 +154,17 @@ guest_enter:
 guest_exit_syscall:
     // Salvar registradores guest atuais
     SAVE_REGS x0
-    str x0, [x0, #REG_PC]   // PC atual (depois do brk)
-    mrs x2, spsr_el1
-    str x2, [x0, #REG_PSTATE]
+    // PC atual (depois do brk) - adr para label seguinte
+    adr x2, 2f
+    mrs x3, spsr_el1
+    STR_PC_PSTATE x2, x3, x0
+2:
     
     // Restaurar registradores host
     LOAD_REGS x1
     
     // Restaurar PC host e saltar
-    ldr x2, [x1, #REG_PC]
+    LDR_PC x1, x2
     br x2
 
 // ============================================================
@@ -157,9 +176,8 @@ guest_exit_syscall:
 guest_save_host_regs:
     SAVE_REGS x0
     adr x1, 1f
-    str x1, [x0, #REG_PC]
-    mrs x1, spsr_el1
-    str x1, [x0, #REG_PSTATE]
+    mrs x2, spsr_el1
+    STR_PC_PSTATE x1, x2, x0
 1:
     ret
 
@@ -167,5 +185,5 @@ guest_save_host_regs:
 // void guest_restore_host_regs(void* host_ctx);
 guest_restore_host_regs:
     LOAD_REGS x0
-    ldr x1, [x0, #REG_PC]
+    LDR_PC x0, x1
     br x1
