@@ -1,11 +1,14 @@
-# ZOLD ARM — iOS on Android Compatibility Runtime
+# ZOLD ARM — Especificação do Projeto
 
-Você é um engenheiro de sistemas especializado em Rust, Linux, Android, ARM64, Darwin e compatibilidade binária.
+> **Nota:** Este arquivo é a especificação/prompt que guiou o desenvolvimento inicial.  
+> **Não é um relatório de status.** Para o estado real do código, veja [`STATUS.md`](STATUS.md) e [`README.md`](README.md).
 
-Desenvolva o projeto **ZOLD ARM**, composto por:
+## Visão
 
-- `zold-arm-ikernel`: runtime e camada de compatibilidade.
-- `zold-ios-arm`: aplicativo Android para gerenciar e iniciar o ambiente iOS.
+**ZOLD ARM** é um projeto experimental (GPL-3.0-or-later) composto por:
+
+- `zold-arm-ikernel`: runtime/camada de compatibilidade (Rust).
+- `zold-ios-arm`: aplicativo Android para gerenciar/iniciar o ambiente (Kotlin).
 
 ## 1. Objetivo
 
@@ -13,13 +16,13 @@ Criar um ambiente capaz de executar componentes compatíveis do userland iOS sob
 
 O Android permanece como sistema hospedeiro.
 
-Não confundir execução nativa ARM64 com compatibilidade de APIs: implementar as interfaces Darwin necessárias para cada componente suportado.
+Não confundir execução nativa ARM64 com compatibilidade de APIs: é necessário implementar as interfaces Darwin necessárias para cada componente suportado.
 
 ## 2. Arquitetura
 
 ### zold-arm-ikernel
 
-Implementar módulos independentes:
+Módulos planejados (alguns apenas protótipo/stub hoje — ver `STATUS.md`):
 
 - `loader`: análise e carregamento de Mach-O.
 - `darwin`: interfaces de compatibilidade Darwin.
@@ -71,7 +74,7 @@ Prioridade para dispositivos com 4 GB de RAM:
 
 ## 6. Aceleração gráfica
 
-Implementar backend gráfico selecionável:
+Backend gráfico selecionável (abstração; sem tradução de APIs Apple no estado atual):
 
 1. Vulkan quando disponível.
 2. OpenGL ES como alternativa.
@@ -79,7 +82,7 @@ Implementar backend gráfico selecionável:
 
 Criar uma camada de abstração para futuras implementações de compatibilidade com APIs gráficas do iOS, incluindo as interfaces necessárias para aplicativos que dependem de Metal.
 
-Não afirmar compatibilidade Metal sem implementação real.
+**Não afirmar compatibilidade Metal sem implementação real.**
 
 ## 7. Segurança
 
@@ -90,20 +93,28 @@ Não afirmar compatibilidade Metal sem implementação real.
 - Não solicitar privilégios elevados automaticamente.
 - Não executar código desconhecido sem autorização.
 
-## 8. Desenvolvimento incremental
+## 8. Roadmap (realista)
 
-Trabalhar por etapas:
+Marcação honesta: `[x]` = protótipo/estrutura existe; não significa "iOS funciona".
 
-1. Inspecionar o repositório e documentar a arquitetura.
-2. Criar estrutura dos dois projetos.
-3. Implementar protótipo ARM64 do runtime.
-4. Implementar parser Mach-O seguro.
-5. Criar testes de compatibilidade.
-6. Implementar interfaces Darwin progressivamente.
-7. Criar backend gráfico.
-8. Desenvolver aplicativo Android.
-9. Medir consumo de RAM, CPU e GPU.
-10. Testar no Moto G35 5G.
+- [x] 1. Inspecionar repositório e documentar a arquitetura.
+- [x] 2. Criar estrutura dos dois projetos.
+- [x] 3. Protótipo de estrutura do runtime ARM64 (sem executar guest).
+- [x] 4. Parser Mach-O com validação/bounds checking (não carrega/reloca).
+- [x] 5. Testes unitários básicos (parser/dispatcher/graphics/monitor).
+- [x] 6. Stubs de interfaces Darwin (maioria retorna `-ENOSYS`).
+- [x] 7. Seleção de backend gráfico (sem renderização/Metal).
+- [x] 8. App Android de controle (UI; sem JNI/binário integrado).
+- [x] 9. Métricas em processo (RAM/CPU/GPU counters básicos).
+- [ ] 10. Testar no Moto G35 5G (requer APK + integração real do runtime).
+
+Próximos marcos reais (necessários para algo executável):
+
+- [ ] Carregar segmentos Mach-O em memória (mapeamento + permissões).
+- [ ] Interceptar `svc #0x80` e despachar para o runtime (seccomp/trampolim).
+- [ ] Implementar `write`/`exit` reais para um binário de teste mínimo.
+- [ ] Empacotar/invocar o ikernel a partir do app Android (JNI/exec).
+- [ ] Preparação de userland (fwprep/dyld shared cache) — trabalho grande.
 
 ## 9. Regras obrigatórias
 
@@ -116,33 +127,20 @@ Trabalhar por etapas:
 - Não modificar o sistema Android hospedeiro.
 - Consultar documentação e código-fonte do iDroid quando disponíveis, respeitando suas licenças.
 
-## 10. Primeira tarefa
+## 10. Userland iOS
 
-Antes de implementar:
+O ZOLD ARM pretende executar o **userland iOS** (não modificado) sobre Android ARM64. O userland **não é incluído** no repositório e deve ser obtido legalmente pelo usuário (extraído do próprio dispositivo iOS ou de firmware oficial da Apple).
 
-1. Inspecione o ambiente e os repositórios disponíveis.
-2. Identifique a arquitetura existente do iDroid.
-3. Identifique quais componentes podem ser reaproveitados legalmente.
-4. Proponha a arquitetura do ZOLD ARM.
-5. Crie um roadmap técnico realista.
-6. Implemente somente a primeira etapa após validar as dependências.
-
-**Resultado esperado:** um runtime experimental, modular e otimizado de compatibilidade iOS sobre Android ARM64, com aceleração gráfica quando disponível.
-
-## 11. Userland iOS
-
-O ZOLD ARM executa o **userland iOS** (não modificado) sobre Android ARM64. O userland não é incluído no repositório — deve ser obtido legalmente pelo usuário (extraído do próprio dispositivo iOS ou de firmware oficial da Apple).
-
-### Componentes do userland iOS necessários
+### Componentes do userland iOS necessários (objetivo)
 
 - **launchd** — init do iOS (PID 1)
 - **SpringBoard** — shell e launcher do iOS
-- **dyld** — linkedor dinâmico
+- **dyld** — linker dinâmico
 - **Shared Cache** — cache de bibliotecas do sistema (CoreFoundation, UIKit, libdispatch, etc.)
 - **Frameworks Apple** — UIKit, Foundation, CoreGraphics, CoreAnimation, Metal, IOKit, etc.
 - **Aplicativos IPA** — apps do usuário (apenas builds não criptografados)
 
-### Preparação do userland (pipeline fwprep)
+### Preparação do userland (pipeline fwprep, planejado)
 
 Para preparar o userland iOS, será necessário implementar um pipeline similar ao `tools/fwprep` do iDroid:
 

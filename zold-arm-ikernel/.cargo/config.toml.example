@@ -1,0 +1,10 @@
+# Exemplo de configuração para cross-compilar o zold-arm-ikernel para Android ARM64.
+# Copie para: zold-arm-ikernel/.cargo/config.toml
+# Ajuste o caminho do NDK conforme seu sistema.
+#
+# [target.aarch64-linux-android]
+# linker = "/caminho/para/ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang"
+#
+# Depois:
+#   rustup target add aarch64-linux-android
+#   cargo build --target aarch64-linux-android --release

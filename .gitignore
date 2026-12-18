@@ -21,3 +21,6 @@ Thumbs.db
 # iDroid reference (gitignored)
 work/
 build/
+
+# Local cargo config (NDK paths)
+zold-arm-ikernel/.cargo/config.toml

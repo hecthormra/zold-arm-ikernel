@@ -16,8 +16,8 @@ Este documento descreve como compilar os dois projetos do ZOLD ARM:
 
 - **Android Studio** ou **Android SDK Command-line Tools**
 - **JDK 17** ou superior
-- Android SDK API 34 (compileSdk)
-- Android NDK (side-by-side ou cmake)
+- Android SDK Platform 35 (compileSdk 35) + Build-Tools correspondente
+- Android NDK (side-by-side ou cmake) — necessário quando a integração JNI/nativa for implementada
 
 ---
 
@@ -68,6 +68,7 @@ Resultado esperado: **26 testes passando** (parser Mach-O, trap dispatcher, back
 
 ```bash
 cd zold-ios-arm
+echo 'sdk.dir=/caminho/para/Android/Sdk' > local.properties
 ./gradlew assembleDebug
 ```
 
@@ -154,9 +155,9 @@ zold-ios-arm/
 
 ---
 
-## 4. Userland iOS
+## 4. Userland iOS (objetivo / não implementado)
 
-O ZOLD ARM executa o **userland iOS** (não modificado) sobre Android ARM64. O userland inclui:
+O ZOLD ARM **pretende** executar componentes do userland iOS (não modificado) sobre Android ARM64. Isso **não funciona no estado atual** (veja `STATUS.md`). O userland inclui, por exemplo:
 
 - **launchd** — init do iOS
 - **SpringBoard** — shell/launcher do iOS
@@ -166,7 +167,7 @@ O ZOLD ARM executa o **userland iOS** (não modificado) sobre Android ARM64. O u
 
 ### Como preparar o userland (inspirado no iDroid `fwprep`)
 
-O iDroid usa `tools/fwprep` (Go) para preparar o firmware. Para o ZOLD ARM, você precisará de um pipeline semelhante:
+O iDroid usa `tools/fwprep` (Go) para preparar o firmware. Para o ZOLD ARM, será necessário um pipeline semelhante (**ainda não implementado neste repo**):
 
 1. **Baixar IPSW** da Apple (firmware do iPhone)
 2. **Extrair** AEA/APFS do IPSW
@@ -183,18 +184,20 @@ O iDroid usa `tools/fwprep` (Go) para preparar o firmware. Para o ZOLD ARM, voc�
 Android (host)
 └── zold-ios-arm (app)
     └── ikernel (binário nativo ARM64)
-        └── substitui XNU
-            ├── intercepta svc #0x80 via seccomp
-            ├── responde BSD syscalls, Mach traps, IPC/MIG
-            ├── gerencia processos iOS como processos Linux (fork)
-            └── compartilha estado via arena de memória (shm)
-                
-iOS (guest userland)
+        └── objetivo: substituir o papel do XNU para o userland convidado
+            ├── (planejado) interceptar svc #0x80 via seccomp/trampolim
+            ├── (planejado) responder BSD syscalls, Mach traps, IPC/MIG
+            ├── (planejado) gerenciar processos iOS como processos Linux
+            └── (protótipo) arena de memória compartilhada / métricas
+
+iOS (guest userland) — NÃO incluído neste repositório
 ├── launchd (PID 1)
 ├── SpringBoard
-├── daemon do sistema
+├── daemons do sistema
 └── apps do usuário (IPA)
 ```
+
+> **Status atual:** este diagrama descreve a arquitetura-alvo. O código atual não executa userland iOS; veja `STATUS.md`.
 
 ---
 
@@ -239,20 +242,22 @@ Todo o código do ZOLD ARM está sob **GPL-3.0-or-later**. Consulte o arquivo `L
 
 ---
 
-## 7. Roadmap
+## 7. Roadmap (honesto)
+
+> Os itens marcados como "protótipo" existem como estrutura/código parcial, **não** como runtime iOS funcional. Veja `STATUS.md`.
 
 | Etapa | Status | Descrição |
 |-------|--------|-----------|
 | 1 | ✅ | Inspecionar repositório e documentar arquitetura |
 | 2 | ✅ | Criar estrutura dos dois projetos |
-| 3 | ✅ | Protótipo ARM64 do runtime |
-| 4 | ✅ | Parser Mach-O seguro |
-| 5 | ✅ | Testes de compatibilidade |
-| 6 | ✅ | Interfaces Darwin progressivamente |
-| 7 | ✅ | Backend gráfico (Vulkan → OpenGL ES → CPU) |
-| 8 | ✅ | Aplicativo Android |
-| 9 | ✅ | Medição de RAM, CPU e GPU |
-| 10 | ⏳ | Testar no Moto G35 5G |
+| 3 | 🟡 | Protótipo de estrutura do runtime ARM64 (sem executar guest) |
+| 4 | 🟡 | Parser Mach-O com validação (lê/valida; não carrega/reloca) |
+| 5 | 🟡 | Testes unitários básicos (parser/dispatcher/graphics/monitor) |
+| 6 | 🟡 | Stubs de interfaces Darwin (maioria retorna `-ENOSYS`) |
+| 7 | 🟡 | Seleção de backend gráfico (sem renderização/Metal) |
+| 8 | 🟡 | App Android de controle (UI; sem JNI/binário integrado) |
+| 9 | 🟡 | Métricas em processo (não ligadas a guest real) |
+| 10 | ⏳ | Testar no Moto G35 5G (depende de integração real) |
 
 ---
 
