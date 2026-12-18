@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! JNI bindings para zold-arm-ikernel.
+//! Expõe funções do runtime para Kotlin via JNI.
+
+use std::os::raw::{c_int, c_long, c_void};
+use jni::objects::{JClass, JString};
+use jni::sys::{jint, jlong, jstring};
+use jni::JNIEnv;
+use crate::runtime::Runtime;
+use crate::loader::Loader;
+use crate::memory::guest::create_default_guest_memory;
+
+/// Handle opaco para o Runtime (ponteiro como jlong)
+type RuntimeHandle = jlong;
+
+/// Cria um novo runtime e retorna handle.
+/// 
+/// # Safety
+/// Chamado via JNI.
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_createRuntime(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jlong {
+    let runtime = Box::new(Runtime::new());
+    Box::into_raw(runtime) as jlong
+}
+
+/// Libera o runtime.
+/// 
+/// # Safety
+/// Chamado via JNI.
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_destroyRuntime(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) {
+    if handle != 0 {
+        let _ = Box::from_raw(handle as *mut Runtime);
+    }
+}
+
+/// Carrega um binário Mach-O na memória do guest.
+/// Retorna o endereço do entry point ou 0 em erro.
+/// 
+/// # Safety
+/// Chamado via JNI. `macho_data` deve ser um array de bytes válido.
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_loadMachO(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    macho_data: jni::objects::JByteArray,
+) -> jlong {
+    let runtime = &mut *(handle as *mut Runtime);
+    
+    // Converter JByteArray para Vec<u8>
+    let data = match env.convert_byte_array(macho_data) {
+        Ok(d) => d,
+        Err(_) => return 0,
+    };
+    
+    match Loader::load_into_memory(&data, &runtime.guest_mem) {
+        Ok(entry) => entry as jlong,
+        Err(_) => 0,
+    }
+}
+
+/// Configura stack e registradores iniciais para execução.
+/// 
+/// # Safety
+/// Chamado via JNI.
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_setupGuest(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    entry: jlong,
+    stack_base: jlong,
+    stack_size: jlong,
+) -> jint {
+    let runtime = &mut *(handle as *mut Runtime);
+    
+    use crate::memory::guest::{PROT_READ, PROT_WRITE};
+    
+    // Mapear stack
+    if let Err(_) = runtime.guest_mem.map(stack_base as u64, stack_size as u64, PROT_READ | PROT_WRITE) {
+        return -1;
+    }
+    let stack_top = (stack_base + stack_size) as u64;
+    
+    // Configurar registradores guest no trampoline
+    let guest_regs = &mut runtime.trampoline.guest_regs;
+    guest_regs.x[0] = 0;   // argc
+    guest_regs.x[1] = 0;   // argv
+    guest_regs.x[2] = 0;   // envp
+    guest_regs.x[29] = 0;  // FP
+    guest_regs.x[30] = 0;  // LR
+    guest_regs.sp = stack_top;
+    guest_regs.pc = entry as u64;
+    guest_regs.pstate = 0;
+    
+    0 // sucesso
+}
+
+/// Executa uma iteração do loop guest (syscall).
+/// Retorna 0 = syscall tratada, 1 = guest exited, -1 = erro.
+/// 
+/// # Safety
+/// Chamado via JNI.
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_runGuestIteration(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jint {
+    let runtime = &mut *(handle as *mut Runtime);
+    
+    // Entrar no guest
+    if let Err(_) = runtime.trampoline.enter_guest() {
+        return -1;
+    }
+    
+    // Verificar se guest saiu
+    if runtime.trampoline.guest_regs.pc == 0 {
+        return 1; // exit
+    }
+    
+    // Tratar syscall
+    let syscall_num = runtime.trampoline.guest_regs.x[8];
+    let args = [
+        runtime.trampoline.guest_regs.x[0],
+        runtime.trampoline.guest_regs.x[1],
+        runtime.trampoline.guest_regs.x[2],
+        runtime.trampoline.guest_regs.x[3],
+        runtime.trampoline.guest_regs.x[4],
+        runtime.trampoline.guest_regs.x[5],
+    ];
+    
+    let result = runtime.exec_ctx.dispatch_syscall(syscall_num, args);
+    runtime.trampoline.guest_regs.x[0] = result;
+    runtime.trampoline.guest_regs.pc += 4;
+    
+    // Retornar ao guest
+    runtime.trampoline.return_to_guest();
+    
+    0 // continua
+}
+
+/// Inicializa handlers de sinal e patch de syscalls.
+/// 
+/// # Safety
+/// Chamado via JNI.
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_initRuntime(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jint {
+    let runtime = &mut *(handle as *mut Runtime);
+    
+    use crate::runtime::arch::{install_sigtrap_handler, patch_svc_to_brk, set_trampoline_ptr};
+    
+    // Patch syscalls
+    if let Err(_) = patch_svc_to_brk(&runtime.guest_mem) {
+        return -1;
+    }
+    
+    // Instalar signal handler
+    if let Err(_) = install_sigtrap_handler() {
+        return -2;
+    }
+    
+    // Definir ponteiro do trampoline
+    set_trampoline_ptr(&mut runtime.trampoline as *mut _);
+    
+    0
+}
+
+/// Obtém string de log do runtime (para debug).
+/// 
+/// # Safety
+/// Chamado via JNI.
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_getLog(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jstring {
+    let runtime = &*(handle as *const Runtime);
+    let metrics = runtime.metrics();
+    let log = format!(
+        "Traps: {}, Syscalls: {}, Mem: {} KB",
+        metrics.trap_count(),
+        metrics.syscall_count(),
+        metrics.memory_used_kb()
+    );
+    env.new_string(log).unwrap().into_raw()
+}

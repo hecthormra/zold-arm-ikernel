@@ -120,6 +120,18 @@ impl MetricsCollector {
         &self.gpu
     }
 
+    pub fn trap_count(&self) -> u64 {
+        self.cpu.trap_count
+    }
+
+    pub fn syscall_count(&self) -> u64 {
+        self.cpu.syscall_count
+    }
+
+    pub fn memory_used_kb(&self) -> u64 {
+        self.memory.current_allocated / 1024
+    }
+
     pub fn uptime(&self) -> Duration {
         self.start_time.elapsed()
     }

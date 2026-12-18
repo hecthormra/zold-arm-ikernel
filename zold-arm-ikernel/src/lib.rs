@@ -14,5 +14,8 @@ pub mod graphics;
 pub mod android;
 pub mod monitor;
 
+#[cfg(target_os = "android")]
+pub mod jni;
+
 #[cfg(test)]
 mod compat;

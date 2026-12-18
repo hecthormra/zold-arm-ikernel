@@ -95,7 +95,7 @@ impl<'a> MachOParser<'a> {
                 }
                 LC_MAIN => {
                     let ep: EntryPointCommand = unsafe {
-                        self.data.get_unchecked(offset..offset + LoadCommand::SIZE).as_ptr().cast::<EntryPointCommand>().read_unaligned()
+                        self.data.get_unchecked(offset + LoadCommand::SIZE..offset + cmd.cmdsize as usize).as_ptr().cast::<EntryPointCommand>().read_unaligned()
                     };
                     entry_point = Some(ep.entryoff);
                 }

@@ -62,10 +62,18 @@ impl Loader {
             mem.protect(aligned_addr, aligned_size, final_prot)?;
         }
 
-        // Entry point: se LC_MAIN presente, é base + entryoff; senão, header entry
-        let entry = parsed.entry_point
-            .map(|off| parsed.header.is_executable() as u64 * 0 + off) // LC_MAIN entryoff é relativo à base
-            .unwrap_or(parsed.header.entry_point());
+        // Entry point: se LC_MAIN presente, entryoff é relativo à base do segmento __TEXT
+        // Encontrar o segmento __TEXT e somar seu vmaddr ao entryoff
+        let entry = if let Some(entryoff) = parsed.entry_point {
+            // Procurar segmento __TEXT (primeiro segmento executável)
+            let text_vmaddr = parsed.segments.iter()
+                .find(|s| s.initprot & 4 != 0) // PROT_EXEC
+                .map(|s| s.vmaddr)
+                .unwrap_or(0);
+            text_vmaddr + entryoff
+        } else {
+            parsed.header.entry_point()
+        };
 
         Ok(entry)
     }
