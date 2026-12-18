@@ -168,11 +168,15 @@ extern "C" fn sigtrap_handler(
         return;
     }
 
+    // Verificar se o ponteiro do trampoline foi definido
+    let trampoline = unsafe { TRAMPOLINE_PTR.as_mut() };
+    let Some(trampoline) = trampoline else {
+        IN_SIGNAL_HANDLER.store(false, Ordering::SeqCst);
+        return;
+    };
+
     // Extrair registradores guest do ucontext
     if let Some(guest_regs) = extract_regs_from_ucontext(ucontext) {
-        // Obter contexto do trampoline
-        let trampoline = unsafe { &mut *TRAMPOLINE_PTR };
-
         // Salvar registradores guest extraídos do ucontext
         trampoline.guest_regs = guest_regs;
 
@@ -244,7 +248,8 @@ pub fn install_sigtrap_handler() -> Result<(), String> {
     unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
         sa.sa_sigaction = sigtrap_handler as usize;
-        sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+        // Sem SA_ONSTACK: sem stack alternativa configurada, causaria crash no Android
+        sa.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART;
         libc::sigemptyset(&mut sa.sa_mask);
         
         if libc::sigaction(libc::SIGTRAP, &sa, std::ptr::null_mut()) == 0 {
