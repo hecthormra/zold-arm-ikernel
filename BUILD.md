@@ -64,7 +64,7 @@ Resultado esperado: **26 testes passando** (parser Mach-O, trap dispatcher, back
 
 ## 2. Compilar zold-ios-arm (Android APK)
 
-### 2.1 Via Gradle (recomendado)
+### 2.1 Via Gradle Wrapper (recomendado)
 
 ```bash
 cd zold-ios-arm
