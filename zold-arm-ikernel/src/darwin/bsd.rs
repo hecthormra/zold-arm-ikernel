@@ -10,14 +10,7 @@ use std::collections::HashMap;
 /// Obtém o valor de errno de forma portável (Linux/Android).
 #[inline]
 fn get_errno() -> i32 {
-    #[cfg(target_os = "android")]
-    {
-        unsafe { *libc::__errno() }
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        unsafe { *libc::__errno_location() }
-    }
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(1)
 }
 
 /// Números de syscall BSD (arm64 Darwin, aproximados de XNU).

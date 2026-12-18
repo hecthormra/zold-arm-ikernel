@@ -8,6 +8,12 @@ app/build/
 *.apk
 *.aab
 local.properties
+# CMake build artifacts
+**/.cxx/
+# Native libraries (compiled per-platform, not committed)
+*.so
+*.dylib
+*.dll
 
 # IDE
 .idea/

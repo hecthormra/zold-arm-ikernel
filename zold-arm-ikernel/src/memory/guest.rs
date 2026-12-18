@@ -217,6 +217,17 @@ impl GuestMemory {
         }
         None
     }
+
+    /// Retorna todas as regiões mapeadas com permissão de execução (PROT_EXEC).
+    /// Útil para patchar instruções svc #0x80 → brk #0x80.
+    pub fn exec_regions(&self) -> Vec<(u64, u64)> {
+        let regions = self.regions.read();
+        regions
+            .iter()
+            .filter(|r| r.prot & PROT_EXEC != 0)
+            .map(|r| (r.base, r.size))
+            .collect()
+    }
 }
 
 /// Constantes de proteção (compatíveis com POSIX mmap)

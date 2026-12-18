@@ -157,7 +157,7 @@ pub fn set_trampoline_ptr(ptr: *mut TrampolineContext) {
 }
 
 /// Handler de SIGTRAP (chamado quando guest executa brk #0x80).
-/// Restaura registradores host e retorna para guest_enter.
+/// Salva registradores guest do ucontext, restaura host regs físicos e salta para host PC.
 extern "C" fn sigtrap_handler(
     _signo: libc::c_int,
     _info: *mut libc::siginfo_t,
@@ -167,73 +167,75 @@ extern "C" fn sigtrap_handler(
     if IN_SIGNAL_HANDLER.swap(true, Ordering::SeqCst) {
         return;
     }
-    
+
     // Extrair registradores guest do ucontext
     if let Some(guest_regs) = extract_regs_from_ucontext(ucontext) {
         // Obter contexto do trampoline
         let trampoline = unsafe { &mut *TRAMPOLINE_PTR };
-        
+
         // Salvar registradores guest extraídos do ucontext
         trampoline.guest_regs = guest_regs;
-        
-        // Restaurar registradores host no contexto do trampoline
-        unsafe {
-            host_context = trampoline.host_regs;
-            guest_context = trampoline.guest_regs;
-        }
-        
+
         // Restaurar registradores host nos registradores físicos
-        // Isso faz o guest_enter continuar após o br x2
+        // Isso faz o guest_enter continuar após o br x2 (label 2)
         unsafe {
             guest_restore_host_regs(&mut trampoline.host_regs);
         }
     }
-    
+
     IN_SIGNAL_HANDLER.store(false, Ordering::SeqCst);
 }
 
-/// Extrai registradores ARM64 do ucontext_t (Linux)
+/// Extrai registradores ARM64 do ucontext_t (Linux/Android bionic).
+/// Tenta múltiplos offsets de uc_mcontext para ser robusto entre versões do libc.
 fn extract_regs_from_ucontext(uc: *mut libc::c_void) -> Option<RegContext> {
-    // Layout do ucontext_t no Linux ARM64 (glibc):
-    // struct ucontext_t {
-    //     unsigned long uc_flags;
-    //     struct ucontext_t *uc_link;
-    //     stack_t uc_stack;
-    //     sigset_t uc_sigmask;
-    //     struct sigcontext uc_mcontext;
-    //     ...
-    // }
-    // 
-    // struct sigcontext {
-    //     __u64 fault_address;
-    //     __u64 regs[31];
-    //     __u64 sp;
-    //     __u64 pc;
-    //     __u64 pstate;
-    //     __u64 __reserved[256];
-    // }
-    
-    unsafe {
-        extract_regs_glibc(uc)
+    // Offsets conhecidos para uc_mcontext dentro de ucontext_t:
+    // - glibc Linux: ~176
+    // - Android bionic: pode variar
+    for &mcontext_offset in &[176usize, 200, 184, 160] {
+        if let Some(ctx) = unsafe { try_extract_at(uc, mcontext_offset) } {
+            return Some(ctx);
+        }
     }
+    None
 }
 
-/// Layout glibc (comum em Android/Linux)
-unsafe fn extract_regs_glibc(uc: *mut libc::c_void) -> Option<RegContext> {
-    // ucontext_t -> uc_mcontext (offset ~176 em glibc 2.31+ ARM64)
-    let sigcontext = uc.byte_add(176) as *const libc::c_void;
-    
-    // sigcontext.regs[31] em offset 8 (após fault_address)
+/// Tenta extrair registradores assumindo que sigcontext começa em `mcontext_offset`.
+/// Layout do sigcontext (ARM64):
+///   fault_address: offset 0
+///   regs[0-30]:    offset 8 a 248
+///   sp:            offset 256
+///   pc:            offset 264
+///   pstate:        offset 272
+unsafe fn try_extract_at(uc: *mut libc::c_void, mcontext_offset: usize) -> Option<RegContext> {
+    let sigcontext = uc.byte_add(mcontext_offset) as *const u64;
+
+    // fault_address está no offset 0 do sigcontext
+    // regs[0] começa no offset 8
     let regs_ptr = sigcontext.byte_add(8) as *const u64;
-    
+
+    // Validar: PC não deve ser zero (seria um contexto inválido)
+    // regs[0..31] = offsets 8..248 (8*31=248)
+    // sp = offset 256 = regs_ptr.add(32)
+    // pc = offset 264 = regs_ptr.add(33)
+    // pstate = offset 272 = regs_ptr.add(34)
+
+    let sp = *regs_ptr.add(32);
+    let pc = *regs_ptr.add(33);
+    let pstate = *regs_ptr.add(34);
+
+    if pc == 0 {
+        return None; // Contexto inválido, tentar próximo offset
+    }
+
     let mut ctx = RegContext::new();
     for i in 0..31 {
         ctx.x[i] = *regs_ptr.add(i);
     }
-    ctx.sp = *regs_ptr.add(31);
-    ctx.pc = *regs_ptr.add(32);
-    ctx.pstate = *regs_ptr.add(33);
-    
+    ctx.sp = sp;
+    ctx.pc = pc;
+    ctx.pstate = pstate;
+
     Some(ctx)
 }
 
@@ -259,10 +261,29 @@ pub fn install_sigtrap_handler() -> Result<(), String> {
 pub fn patch_svc_to_brk(mem: &GuestMemory) -> Result<usize, String> {
     const SVC_80: u32 = 0xd4001001;
     const BRK_80: u32 = 0xd4201001;
-    
-    // Placeholder: implementação real iteraria regiões PROT_EXEC
-    // e substituiria SVC_80 por BRK_80
-    Ok(0)
+
+    let mut count = 0;
+
+    // Iterar regiões executáveis e substituir svc #0x80 por brk #0x80
+    for (base, size) in mem.exec_regions() {
+        let mut addr = base;
+        while addr + 4 <= base + size {
+            match mem.read_u32(addr) {
+                Ok(insn) => {
+                    if insn == SVC_80 {
+                        mem.write_u32(addr, BRK_80).map_err(|e| e.to_string())?;
+                        count += 1;
+                    }
+                }
+                Err(_) => {
+                    // Pula endereços não mapeados dentro da região
+                }
+            }
+            addr += 4;
+        }
+    }
+
+    Ok(count)
 }
 
 #[cfg(test)]
