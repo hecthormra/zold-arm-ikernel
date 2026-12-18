@@ -2,7 +2,12 @@
 
 //! Gerenciamento de memória virtual do convidado (guest).
 //! Mapeia segmentos Mach-O, aloca stack/heap, protege páginas.
+//!
+//! Usa mmap/munmap/mprotect NATIVOS do processo: as regiões do guest
+//! são mapeadas de fato no espaço de endereçamento do processo (Android),
+//! permitindo que o trampoline execute código guest real via brk+SIGTRAP.
 
+use std::ptr;
 use parking_lot::RwLock;
 
 /// Erros de gerenciamento de memória do guest.
@@ -16,21 +21,32 @@ pub enum GuestMemError {
     InvalidAddr(u64),
     #[error("Sem memória: {0}")]
     OOM(String),
-    #[error("Erro mmap: {0}")]
+    #[error("Erro mmap/mprotect/munmap: {0}")]
     Mmap(String),
 }
 
-/// Região de memória mapeada no espaço do guest.
+/// Região de memória mapeada no espaço do guest (mmap real do processo).
 #[derive(Debug)]
 struct MappedRegion {
     base: u64,
     size: u64,
     prot: u32,     // PROT_READ | PROT_WRITE | PROT_EXEC
-    data: Vec<u8>, // backing storage (simplificado: usamos Vec; mmap real seria nativo)
+    data: *mut u8, // ponteiro para memória mapeada via mmap (real)
+}
+
+impl Drop for MappedRegion {
+    fn drop(&mut self) {
+        if !self.data.is_null() {
+            unsafe {
+                libc::munmap(self.data as *mut libc::c_void, self.size as usize);
+            }
+        }
+    }
 }
 
 /// Gerenciador de memória virtual do guest.
-/// Usa um Vec por região (simplificado); versão real usaria mmap/mprotect nativos.
+/// Usa mmap real: as regiões são mapeadas no processo, permitindo
+/// execução nativa do guest via trampoline.
 pub struct GuestMemory {
     regions: RwLock<Vec<MappedRegion>>,
     /// Base do espaço de endereçamento do guest (ex: 0x100000000)
@@ -49,7 +65,7 @@ impl GuestMemory {
         }
     }
 
-    /// Mapeia uma região na memória do guest.
+    /// Mapeia uma região na memória do guest (via mmap real).
     /// `prot`: bits PROT_READ (1), PROT_WRITE (2), PROT_EXEC (4)
     pub fn map(&self, addr: u64, size: u64, prot: u32) -> Result<(), GuestMemError> {
         if size == 0 {
@@ -67,8 +83,8 @@ impl GuestMemory {
         let aligned_size = aligned_end - aligned_addr;
 
         let mut regions = self.regions.write();
-        
-        // Verificar sobreposição
+
+        // Verificar sobreposição (dentro do gerenciador)
         for r in regions.iter() {
             let r_end = r.base + r.size;
             if aligned_addr < r_end && aligned_end > r.base {
@@ -76,20 +92,46 @@ impl GuestMemory {
             }
         }
 
-        // Alocar backing storage
-        let data = vec![0u8; aligned_size as usize];
+        // Mapear via mmap real (MAP_FIXED: o espaço 0x100000000-0x200000000 é reservado para o guest)
+        let prot_flags = match prot {
+            p if p == (PROT_READ | PROT_WRITE | PROT_EXEC) => libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+            p if p == (PROT_READ | PROT_WRITE) => libc::PROT_READ | libc::PROT_WRITE,
+            p if p == (PROT_READ | PROT_EXEC) => libc::PROT_READ | libc::PROT_EXEC,
+            p if p == (PROT_WRITE | PROT_EXEC) => libc::PROT_WRITE | libc::PROT_EXEC,
+            p if p == PROT_READ => libc::PROT_READ,
+            p if p == PROT_WRITE => libc::PROT_WRITE,
+            p if p == PROT_EXEC => libc::PROT_EXEC,
+            _ => libc::PROT_READ,
+        };
+
+        let flags = libc::MAP_ANONYMOUS | libc::MAP_PRIVATE | libc::MAP_FIXED;
+
+        let ptr = unsafe {
+            libc::mmap(
+                aligned_addr as *mut libc::c_void,
+                aligned_size as usize,
+                prot_flags,
+                flags,
+                -1,
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return Err(GuestMemError::Mmap("mmap falhou (MAP_FAILED)".into()));
+        }
+
         regions.push(MappedRegion {
             base: aligned_addr,
             size: aligned_size,
             prot,
-            data,
+            data: ptr as *mut u8,
         });
         // Manter ordenado por base
         regions.sort_by_key(|r| r.base);
         Ok(())
     }
 
-    /// Desmapeia uma região.
+    /// Desmapeia uma região (via munmap).
     pub fn unmap(&self, addr: u64, size: u64) -> Result<(), GuestMemError> {
         let mut regions = self.regions.write();
         let end = addr + size;
@@ -97,10 +139,11 @@ impl GuestMemory {
             let r_end = r.base + r.size;
             !(addr < r_end && end > r.base)
         });
+        // Drop de MappedRegion chama munmap
         Ok(())
     }
 
-    /// Altera proteção de uma região.
+    /// Altera proteção de uma região (via mprotect).
     pub fn protect(&self, addr: u64, size: u64, prot: u32) -> Result<(), GuestMemError> {
         let mut regions = self.regions.write();
         let end = addr + size;
@@ -108,12 +151,33 @@ impl GuestMemory {
             let r_end = r.base + r.size;
             if addr <= r.base && end >= r_end {
                 r.prot = prot;
+                // Aplicar mprotect na região
+                let prot_flags = match prot {
+                    p if p == (PROT_READ | PROT_WRITE | PROT_EXEC) => libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+                    p if p == (PROT_READ | PROT_WRITE) => libc::PROT_READ | libc::PROT_WRITE,
+                    p if p == (PROT_READ | PROT_EXEC) => libc::PROT_READ | libc::PROT_EXEC,
+                    p if p == (PROT_WRITE | PROT_EXEC) => libc::PROT_WRITE | libc::PROT_EXEC,
+                    p if p == PROT_READ => libc::PROT_READ,
+                    p if p == PROT_WRITE => libc::PROT_WRITE,
+                    p if p == PROT_EXEC => libc::PROT_EXEC,
+                    _ => libc::PROT_READ,
+                };
+                let rc = unsafe {
+                    libc::mprotect(
+                        r.data as *mut libc::c_void,
+                        r.size as usize,
+                        prot_flags,
+                    )
+                };
+                if rc != 0 {
+                    return Err(GuestMemError::Mmap("mprotect falhou".into()));
+                }
             }
         }
         Ok(())
     }
 
-    /// Lê dados da memória do guest.
+    /// Lê dados da memória do guest (acessa direto via mmap).
     pub fn read(&self, addr: u64, buf: &mut [u8]) -> Result<(), GuestMemError> {
         let regions = self.regions.read();
         let mut offset = 0;
@@ -121,7 +185,7 @@ impl GuestMemory {
             let gaddr = addr + offset as u64;
             let mut found = false;
             for r in regions.iter() {
-                if r.prot & 1 == 0 { // PROT_READ
+                if r.prot & PROT_READ == 0 {
                     continue;
                 }
                 let r_end = r.base + r.size;
@@ -129,7 +193,8 @@ impl GuestMemory {
                     let avail = (r_end - gaddr) as usize;
                     let to_copy = avail.min(buf.len() - offset);
                     let src_off = (gaddr - r.base) as usize;
-                    buf[offset..offset + to_copy].copy_from_slice(&r.data[src_off..src_off + to_copy]);
+                    let src = unsafe { std::slice::from_raw_parts(r.data.add(src_off), to_copy) };
+                    buf[offset..offset + to_copy].copy_from_slice(src);
                     offset += to_copy;
                     found = true;
                     break;
@@ -142,7 +207,7 @@ impl GuestMemory {
         Ok(())
     }
 
-    /// Escreve dados na memória do guest.
+    /// Escreve dados na memória do guest (acessa direto via mmap).
     pub fn write(&self, addr: u64, buf: &[u8]) -> Result<(), GuestMemError> {
         let mut regions = self.regions.write();
         let mut offset = 0;
@@ -150,7 +215,7 @@ impl GuestMemory {
             let gaddr = addr + offset as u64;
             let mut found = false;
             for r in regions.iter_mut() {
-                if r.prot & 2 == 0 { // PROT_WRITE
+                if r.prot & PROT_WRITE == 0 {
                     continue;
                 }
                 let r_end = r.base + r.size;
@@ -158,7 +223,8 @@ impl GuestMemory {
                     let avail = (r_end - gaddr) as usize;
                     let to_copy = avail.min(buf.len() - offset);
                     let dst_off = (gaddr - r.base) as usize;
-                    r.data[dst_off..dst_off + to_copy].copy_from_slice(&buf[offset..offset + to_copy]);
+                    let dst = unsafe { std::slice::from_raw_parts_mut(r.data.add(dst_off), to_copy) };
+                    dst.copy_from_slice(&buf[offset..offset + to_copy]);
                     offset += to_copy;
                     found = true;
                     break;
