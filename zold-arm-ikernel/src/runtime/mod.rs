@@ -8,12 +8,14 @@ pub mod process;
 pub mod shm;
 pub mod exec;
 pub mod signal;
+pub mod arch;
 
 pub use trap::TrapDispatcher;
 pub use process::GuestProcess;
 pub use shm::SharedArena;
 pub use exec::{ExecContext, GuestThread, GuestRegs, ThreadState};
 pub use signal::{patch_all_executable_segments, setup_sigtrap_handler};
+pub use arch::{TrampolineContext, RegContext, install_sigtrap_handler, patch_svc_to_brk, set_trampoline_ptr};
 use std::sync::Arc;
 use crate::memory::guest::{GuestMemory, create_default_guest_memory, PROT_READ, PROT_WRITE};
 use crate::monitor::{MetricsCollector, SharedMetrics};
@@ -49,6 +51,8 @@ pub struct Runtime {
     pub guest_mem: Arc<GuestMemory>,
     /// Contexto de execução
     pub exec_ctx: ExecContext,
+    /// Contexto do trampoline (host↔guest)
+    pub trampoline: TrampolineContext,
 }
 
 impl Runtime {
@@ -65,6 +69,7 @@ impl Runtime {
         
         let guest_mem = Arc::new(create_default_guest_memory());
         let exec_ctx = ExecContext::new(guest_mem.clone());
+        let trampoline = TrampolineContext::new();
         
         Self {
             config,
@@ -75,6 +80,7 @@ impl Runtime {
             shared_metrics: None,
             guest_mem,
             exec_ctx,
+            trampoline,
         }
     }
 
@@ -87,6 +93,7 @@ impl Runtime {
         
         let guest_mem = Arc::new(create_default_guest_memory());
         let exec_ctx = ExecContext::new(guest_mem.clone());
+        let trampoline = TrampolineContext::new();
         
         Self {
             config,
@@ -97,10 +104,11 @@ impl Runtime {
             shared_metrics: Some(shared),
             guest_mem,
             exec_ctx,
+            trampoline,
         }
     }
 
-    /// Carrega e executa um binário Mach-O.
+    /// Carrega e executa um binário Mach-O usando trampoline assembly.
     /// Retorna o código de saída do programa.
     pub fn load_and_run(&mut self, macho_data: &[u8]) -> Result<i32, String> {
         // 1. Carregar Mach-O na memória do guest
@@ -116,37 +124,72 @@ impl Runtime {
             .map_err(|e| format!("Falha ao mapear stack: {:?}", e))?;
         let stack_top = stack_base + stack_size;
 
-        // 3. Criar thread principal
-        let pid = 1;
-        let tid = self.exec_ctx.create_thread(pid);
-        let thread = self.exec_ctx.current_thread_mut();
-        thread.setup_entry(entry, stack_top, 0, 0, 0); // argc=0, argv=0, envp=0
-
+        // 3. Configurar registradores guest no trampoline
+        let guest_regs = &mut self.trampoline.guest_regs;
+        guest_regs.x[0] = 0;   // argc
+        guest_regs.x[1] = 0;   // argv
+        guest_regs.x[2] = 0;   // envp
+        guest_regs.x[29] = 0;  // FP
+        guest_regs.x[30] = 0;  // LR
+        guest_regs.sp = stack_top;
+        guest_regs.pc = entry;
+        guest_regs.pstate = 0;
+        
         // 4. Patch instruções svc #0x80 -> brk #0x80
-        patch_all_executable_segments(&self.guest_mem)
+        patch_svc_to_brk(&self.guest_mem)
             .map_err(|e| format!("Falha ao patchar syscalls: {:?}", e))?;
 
         // 5. Instalar handler de sinal
-        setup_sigtrap_handler();
-
-        // 6. Executar (placeholder - execução real requer asm trampoline)
-        // Por enquanto, simulamos a execução chamando o entry point via function pointer
-        // Nota: execução real requer context switch para código guest
-        self.run_guest_thread(tid)?;
+        install_sigtrap_handler()
+            .map_err(|e| format!("Falha ao instalar handler: {:?}", e))?;
         
-        // Extrair código de saída (simulado)
-        Ok(0)
-    }
+        // 6. Definir ponteiro do trampoline para o signal handler
+        set_trampoline_ptr(&mut self.trampoline as *mut TrampolineContext);
 
-    /// Executa uma thread guest (placeholder para trampoline real).
-    fn run_guest_thread(&mut self, _tid: usize) -> Result<(), String> {
-        // TODO: Implementar trampoline assembly que:
-        // 1. Salva registradores host
-        // 2. Carrega registradores guest (x0-x30, sp, pc)
-        // 3. Salta para pc guest (código ARM64 nativo)
-        // 4. No retorno (via brk #0x80/SIGTRAP), trata syscall
-        // 5. Restaura registradores host
-        Err("Execução guest não implementada - requer trampoline assembly".into())
+        // 7. Loop principal de execução guest
+        #[cfg(target_arch = "aarch64")]
+        {
+            loop {
+                // Entrar no guest (retorna quando há syscall)
+                self.trampoline.enter_guest()
+                    .map_err(|e| format!("Falha ao entrar no guest: {}", e))?;
+                
+                // Verificar se guest saiu (exit)
+                // Convenção: se x0 == 0 e pc == 0, guest fez exit
+                if self.trampoline.guest_regs.pc == 0 {
+                    // Extrair código de saída de x0
+                    return Ok(self.trampoline.guest_regs.x[0] as i32);
+                }
+                
+                // Tratar syscall
+                let syscall_num = self.trampoline.guest_regs.x[8]; // x8 = syscall number (ARM64)
+                let args = [
+                    self.trampoline.guest_regs.x[0],
+                    self.trampoline.guest_regs.x[1],
+                    self.trampoline.guest_regs.x[2],
+                    self.trampoline.guest_regs.x[3],
+                    self.trampoline.guest_regs.x[4],
+                    self.trampoline.guest_regs.x[5],
+                ];
+                
+                // Dispatch syscall
+                let result = self.exec_ctx.dispatch_syscall(syscall_num, args);
+                
+                // Retornar resultado em x0
+                self.trampoline.guest_regs.x[0] = result;
+                
+                // Atualizar PC para instrução seguinte (brk #0x80 é 4 bytes)
+                self.trampoline.guest_regs.pc += 4;
+                
+                // Retornar ao guest
+                self.trampoline.return_to_guest();
+            }
+        }
+        
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            return Err("Execução guest requer host ARM64 (trampoline assembly apenas para aarch64)".into());
+        }
     }
 
     pub fn spawn_guest(&mut self) -> Option<usize> {
