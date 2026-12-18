@@ -157,7 +157,8 @@ pub fn set_trampoline_ptr(ptr: *mut TrampolineContext) {
 }
 
 /// Handler de SIGTRAP (chamado quando guest executa brk #0x80).
-/// Salva registradores guest do ucontext, restaura host regs físicos e salta para host PC.
+/// Salva registradores guest do ucontext, modifica ucontext para restaurar
+/// host regs e PC, e retorna normalmente (kernel restaura o contexto).
 extern "C" fn sigtrap_handler(
     _signo: libc::c_int,
     _info: *mut libc::siginfo_t,
@@ -175,33 +176,68 @@ extern "C" fn sigtrap_handler(
         return;
     };
 
-    // Extrair registradores guest do ucontext
-    if let Some(guest_regs) = extract_regs_from_ucontext(ucontext) {
-        // Salvar registradores guest extraídos do ucontext
-        trampoline.guest_regs = guest_regs;
+    // Encontrar offset válido do mcontext no ucontext
+    let mcontext_offset = find_mcontext_offset(ucontext);
 
-        // Restaurar registradores host nos registradores físicos
-        // Isso faz o guest_enter continuar após o br x2 (label 2)
-        unsafe {
-            guest_restore_host_regs(&mut trampoline.host_regs);
+    // Extrair registradores guest do ucontext
+    if let Some(offset) = mcontext_offset {
+        if let Some(guest_regs) = unsafe { try_extract_at(ucontext, offset) } {
+            trampoline.guest_regs = guest_regs;
         }
+
+        // Modificar ucontext para conter registradores host e PC de retorno
+        // Quando este handler retornar, o kernel restaura o contexto do ucontext
+        // e continua na execução do host (label 2 em guest_enter)
+        unsafe { restore_host_in_ucontext(ucontext, offset, &trampoline.host_regs) };
     }
 
     IN_SIGNAL_HANDLER.store(false, Ordering::SeqCst);
 }
 
-/// Extrai registradores ARM64 do ucontext_t (Linux/Android bionic).
-/// Tenta múltiplos offsets de uc_mcontext para ser robusto entre versões do libc.
-fn extract_regs_from_ucontext(uc: *mut libc::c_void) -> Option<RegContext> {
-    // Offsets conhecidos para uc_mcontext dentro de ucontext_t:
-    // - glibc Linux: ~176
-    // - Android bionic: pode variar
-    for &mcontext_offset in &[176usize, 200, 184, 160] {
-        if let Some(ctx) = unsafe { try_extract_at(uc, mcontext_offset) } {
-            return Some(ctx);
+/// Encontra o offset válido de uc_mcontext dentro de ucontext_t.
+/// Tenta múltiplos offsets conhecidos (glibc ~176, Android bionic varia).
+fn find_mcontext_offset(uc: *mut libc::c_void) -> Option<usize> {
+    for &offset in &[176usize, 200, 184, 160] {
+        if unsafe { try_validate_at(uc, offset) } {
+            return Some(offset);
         }
     }
     None
+}
+
+/// Valida se `mcontext_offset` aponta para um sigcontext válido (PC != 0).
+unsafe fn try_validate_at(uc: *mut libc::c_void, mcontext_offset: usize) -> bool {
+    let sigcontext = uc.byte_add(mcontext_offset) as *const u64;
+    let regs_ptr = sigcontext.byte_add(8) as *const u64;
+    let pc = *regs_ptr.add(33);
+    pc != 0
+}
+
+/// Escreve registradores host e PC de retorno no ucontext.
+/// Quando o signal handler retornar, o kernel restaura esses registradores
+/// e continua na execução do host.
+unsafe fn restore_host_in_ucontext(
+    uc: *mut libc::c_void,
+    mcontext_offset: usize,
+    host: &RegContext,
+) {
+    let sigcontext = uc.byte_add(mcontext_offset) as *mut u64;
+    let regs_ptr = sigcontext.byte_add(8) as *mut u64;
+
+    // Copiar registradores host para o ucontext
+    for i in 0..31 {
+        regs_ptr.add(i).write(host.x[i]);
+    }
+    regs_ptr.add(32).write(host.sp);
+    regs_ptr.add(33).write(host.pc);
+    regs_ptr.add(34).write(host.pstate);
+}
+
+/// Extrai registradores ARM64 do ucontext_t (Linux/Android bionic).
+/// Tenta múltiplos offsets de uc_mcontext para ser robusto entre versões do libc.
+fn extract_regs_from_ucontext(uc: *mut libc::c_void) -> Option<RegContext> {
+    let offset = find_mcontext_offset(uc)?;
+    unsafe { try_extract_at(uc, offset) }
 }
 
 /// Tenta extrair registradores assumindo que sigcontext começa em `mcontext_offset`.
@@ -229,7 +265,7 @@ unsafe fn try_extract_at(uc: *mut libc::c_void, mcontext_offset: usize) -> Optio
     let pstate = *regs_ptr.add(34);
 
     if pc == 0 {
-        return None; // Contexto inválido, tentar próximo offset
+        return None; // Contexto inválido
     }
 
     let mut ctx = RegContext::new();

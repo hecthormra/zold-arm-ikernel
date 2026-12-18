@@ -22,16 +22,20 @@ fn main() {
         cc::Build::new()
             .compiler(&clang_path)
             .file(asm_path)
+            .flag("-fPIC")
             .compile("trampoline");
         println!("cargo:rerun-if-changed={}", asm_path);
         println!("cargo:rustc-link-search=native={}/toolchains/llvm/prebuilt/linux-x86_64/aarch64-linux-android/lib", ndk_path);
+        println!("cargo:rustc-link-arg=-fPIC");
     } else if target_arch == "aarch64" {
         // Native aarch64 build
         let asm_path = "src/runtime/arch/aarch64_trampoline.S";
         cc::Build::new()
             .file(asm_path)
+            .flag("-fPIC")
             .compile("trampoline");
         println!("cargo:rerun-if-changed={}", asm_path);
+        println!("cargo:rustc-link-arg=-fPIC");
     } else {
         println!("cargo:warning=Trampoline assembly apenas para ARM64; target={}/{} não incluirá", target_arch, target_os);
     }

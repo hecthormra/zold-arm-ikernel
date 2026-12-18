@@ -47,15 +47,23 @@
 #define REG_PSTATE 264
 #define REGS_SIZE 272
 
-// Variáveis globais para contextos (em .data para permitir acesso)
+// Variáveis globais para contextos (em .data)
 .section .data
+.align 3
 .global host_context
 .global guest_context
 host_context: .skip REGS_SIZE
 guest_context: .skip REGS_SIZE
 
+// Variáveis temporárias para salvar ponteiros que sobrevivem a LOAD_REGS
+.align 3
+.global guest_ctx_save
+.global host_ctx_save
+guest_ctx_save: .skip 8
+host_ctx_save: .skip 8
+
 // Macro para salvar 31 registradores + sp
-// x0-x30 via STP/STR (offsets 0-240), sp via MOV+STR (offset 248)
+// base = registro contendo ponteiro para RegContext
 .macro SAVE_REGS base
     stp x0, x1, [\base, #REG_X0]
     stp x2, x3, [\base, #REG_X2]
@@ -73,13 +81,13 @@ guest_context: .skip REGS_SIZE
     stp x26, x27, [\base, #REG_X26]
     stp x28, x29, [\base, #REG_X28]
     str x30, [\base, #REG_X30]
-    // sp: mover para x16, depois store (sp não pode ser operand de STR)
     mov x16, sp
     add x17, \base, #REG_SP
     str x16, [x17]
 .endm
 
 // Macro para restaurar 31 registradores + sp
+// base = registro contendo ponteiro para RegContext
 .macro LOAD_REGS base
     ldp x0, x1, [\base, #REG_X0]
     ldp x2, x3, [\base, #REG_X2]
@@ -97,58 +105,56 @@ guest_context: .skip REGS_SIZE
     ldp x26, x27, [\base, #REG_X26]
     ldp x28, x29, [\base, #REG_X28]
     ldr x30, [\base, #REG_X30]
-    // sp: load para x16, depois MOV para sp
     add x16, \base, #REG_SP
     ldr x16, [x16]
     mov sp, x16
 .endm
 
-// Helper para store PC e PSTATE (offsets 256, 264 > 255)
-.macro STR_PC_PSTATE reg_pc, reg_pstate, base
-    add x16, \base, #REG_PC
-    str \reg_pc, [x16]
-    add x16, \base, #REG_PSTATE
-    str \reg_pstate, [x16]
+// Helper para load/store com variável global (usa adrp para PIC)
+.macro ADRP_GLOBAL reg, symbol
+    adrp \reg, \symbol
+    add \reg, \reg, :lo12:\symbol
 .endm
 
-// Helper para load PC (offset 256 > 255)
-.macro LDR_OFFSET reg, base, offset
-    add x16, \base, #\offset
-    ldr \reg, [x16]
+// Helper para load PC de um RegContext (offset 256 > 255 para imm)
+// base = registro com ponteiro para RegContext
+.macro LDR_PC_FROM_CTX reg_dest, reg_ctx
+    add x16, \reg_ctx, #REG_PC
+    ldr \reg_dest, [x16]
 .endm
 
 // ============================================================
 // guest_enter: salva host, carrega guest, salta para guest
 // x0 = &guest_regs, x1 = &host_regs
-// Retorna: x0 = 0 (syscall pendente) quando signal handler restaura host
+// Retorna: x0 = 0 (syscall pendente)
 // ============================================================
 guest_enter:
     // Salvar registradores host (x1 = host_ctx)
     SAVE_REGS x1
 
-    // Salvar PC de retorno (label 2) e PSTATE no host_ctx
+    // Salvar PC de retorno (label 2) e PSTATE no host_ctx (x1 = ponteiro)
     adr x2, 2f
     mrs x3, spsr_el1
-    STR_PC_PSTATE x2, x3, x1
+    str x2, [x1, #REG_PC]
+    str x3, [x1, #REG_PSTATE]
 
-    // Salvar ponteiro guest_ctx na stack (sobrevive ao LOAD_REGS que clobbera todos x0-x30)
-    stp xzr, xzr, [sp, #-16]!
-    str x0, [sp]
+    // Salvar ponteiro guest_ctx (x0) em variável global (sobrevive a LOAD_REGS)
+    ADRP_GLOBAL x2, guest_ctx_save
+    str x0, [x2]
 
 1:  // Ponto de entrada do guest
     LOAD_REGS x0          // Carregar registradores guest (clobber x0-x30, sp)
-    ldr x17, [sp]         // Recuperar ponteiro guest_ctx da stack
-    add sp, sp, #16       // Desalocar stack
-    LDR_OFFSET x2, x17, REG_PC  // Carregar PC guest do contexto salvo
+    ADRP_GLOBAL x2, guest_ctx_save
+    ldr x17, [x2]         // Recuperar ponteiro guest_ctx
+    LDR_PC_FROM_CTX x2, x17  // Carregar PC guest
     br x2                 // Saltar para PC guest
 
-2:  // Retorna aqui após SIGTRAP handler restaurar registradores host
+2:  // Retorna aqui após SIGTRAP handler modificar ucontext e retornar
     mov x0, #0            // Retornar 0 = syscall pendente
     ret
 
 // ============================================================
 // guest_exit_syscall: salva host, carrega guest, salta para guest
-// Chamado após tratar syscall no Rust para voltar ao guest.
 // x0 = &guest_regs, x1 = &host_regs
 // Não retorna (salta para guest PC).
 // ============================================================
@@ -156,19 +162,15 @@ guest_exit_syscall:
     // Salvar registradores host atuais no host_ctx (x1)
     SAVE_REGS x1
 
-    // Salvar ponteiro host_ctx na stack (sobrevive ao LOAD_REGS)
-    stp xzr, xzr, [sp, #-16]!
-    str x1, [sp]
+    // Salvar ponteiro host_ctx (x1) em variável global
+    ADRP_GLOBAL x2, host_ctx_save
+    str x1, [x2]
 
     // Carregar registradores guest do guest_ctx (x0)
     LOAD_REGS x0
 
-    // Recuperar ponteiro host_ctx da stack (não precisa mais, mas desalocar)
-    ldr x17, [sp]
-    add sp, sp, #16
-
     // Carregar PC guest do contexto guest
-    LDR_OFFSET x2, x0, REG_PC
+    LDR_PC_FROM_CTX x2, x0
     br x2                 // Saltar para PC guest (não retorna)
 
 // ============================================================
@@ -181,7 +183,8 @@ guest_save_host_regs:
     SAVE_REGS x0              // x0 = host_ctx
     adr x1, 1f
     mrs x2, spsr_el1
-    STR_PC_PSTATE x1, x2, x0
+    str x1, [x0, #REG_PC]
+    str x2, [x0, #REG_PSTATE]
 1:
     ret
 
@@ -189,14 +192,13 @@ guest_save_host_regs:
 // void guest_restore_host_regs(void* host_ctx);
 // Não retorna (salta para host PC salvo no contexto).
 guest_restore_host_regs:
-    // Salvar ponteiro host_ctx na stack (sobrevive ao LOAD_REGS)
-    stp xzr, xzr, [sp, #-16]!
-    str x0, [sp]
+    // Salvar ponteiro host_ctx (x0) em variável global
+    ADRP_GLOBAL x1, host_ctx_save
+    str x0, [x1]
 
     LOAD_REGS x0              // Restaurar registradores host
 
-    ldr x1, [sp]              // Recuperar ponteiro host_ctx da stack
-    add sp, sp, #16           // Desalocar stack
-
-    LDR_OFFSET x1, x1, REG_PC // Carregar PC host
+    ADRP_GLOBAL x1, host_ctx_save
+    ldr x1, [x1]              // Recuperar ponteiro host_ctx
+    LDR_PC_FROM_CTX x1, x1    // Carregar PC host
     br x1                     // Saltar para host PC (não retorna)
