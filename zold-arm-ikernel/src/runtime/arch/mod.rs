@@ -217,8 +217,17 @@ const SC_PSTATE: usize = 33;
 unsafe fn try_validate_at(uc: *mut libc::c_void, mcontext_offset: usize) -> bool {
     let sigcontext = uc.byte_add(mcontext_offset) as *const u64;
     let regs_ptr = sigcontext.byte_add(8) as *const u64;
+    let sp = *regs_ptr.add(SC_SP);
     let pc = *regs_ptr.add(SC_PC);
-    pc != 0
+    // PC deve ser não-nulo e alinhado a 4 (instruções ARM64 são 4 bytes)
+    if pc == 0 || pc & 3 != 0 {
+        return false;
+    }
+    // SP deve ser não-nulo, alinhado a 16 e em faixa razoável (ARM64)
+    if sp == 0 || sp & 15 != 0 || sp > 0x1000000000000 {
+        return false;
+    }
+    true
 }
 
 /// Escreve registradores host e PC de retorno no ucontext.
@@ -287,7 +296,9 @@ unsafe fn try_extract_at(uc: *mut libc::c_void, mcontext_offset: usize) -> Optio
     Some(ctx)
 }
 
-/// Instala handler de SIGTRAP
+/// Instala handler de trap para SIGTRAP e SIGILL.
+/// O `brk #0x80` usado como ponto de syscall pode gerar SIGTRAP ou SIGILL
+/// dependendo do kernel/qemu, então instalamos o mesmo handler nos dois.
 pub fn install_sigtrap_handler() -> Result<(), String> {
     unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
@@ -295,11 +306,17 @@ pub fn install_sigtrap_handler() -> Result<(), String> {
         // Sem SA_ONSTACK: sem stack alternativa configurada, causaria crash no Android
         sa.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART;
         libc::sigemptyset(&mut sa.sa_mask);
-        
-        if libc::sigaction(libc::SIGTRAP, &sa, std::ptr::null_mut()) == 0 {
-            Ok(())
-        } else {
-            Err("Falha ao instalar handler SIGTRAP".into())
+
+        let mut any_err: Option<String> = None;
+        for sig in [libc::SIGTRAP, libc::SIGILL] {
+            if libc::sigaction(sig, &sa, std::ptr::null_mut()) != 0 {
+                let err = std::io::Error::last_os_error();
+                any_err = Some(format!("Falha ao instalar handler para sig {}: {}", sig, err));
+            }
+        }
+        match any_err {
+            Some(e) => Err(e),
+            None => Ok(()),
         }
     }
 }

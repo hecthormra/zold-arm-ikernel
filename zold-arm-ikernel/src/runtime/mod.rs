@@ -162,7 +162,7 @@ impl Runtime {
                 }
                 
                 // Tratar syscall
-                let syscall_num = self.trampoline.guest_regs.x[8]; // x8 = syscall number (ARM64)
+                let syscall_num = self.trampoline.guest_regs.x[8]; // x8 = syscall number (ARM64 Linux)
                 let args = [
                     self.trampoline.guest_regs.x[0],
                     self.trampoline.guest_regs.x[1],
@@ -171,10 +171,15 @@ impl Runtime {
                     self.trampoline.guest_regs.x[4],
                     self.trampoline.guest_regs.x[5],
                 ];
-                
+
+                // exit(2): terminar o guest e retornar o código de saída
+                if syscall_num == 1 {
+                    return Ok(args[0] as i32);
+                }
+
                 // Dispatch syscall
                 let result = self.exec_ctx.dispatch_syscall(syscall_num, args);
-                
+
                 // Retornar resultado em x0
                 self.trampoline.guest_regs.x[0] = result;
                 

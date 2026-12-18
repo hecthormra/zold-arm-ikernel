@@ -139,6 +139,11 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_runGuestIteration(
         runtime.trampoline.guest_regs.x[5],
     ];
     
+    // exit: terminar o guest (retorna 1 = exited para o Kotlin)
+    if syscall_num == 1 {
+        return 1;
+    }
+
     let result = runtime.exec_ctx.dispatch_syscall(syscall_num, args);
     runtime.trampoline.guest_regs.x[0] = result;
     runtime.trampoline.guest_regs.pc += 4;
