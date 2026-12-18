@@ -181,8 +181,9 @@ impl Runtime {
                 // Atualizar PC para instrução seguinte (brk #0x80 é 4 bytes)
                 self.trampoline.guest_regs.pc += 4;
                 
-                // Retornar ao guest
-                self.trampoline.return_to_guest();
+                // O laco volta ao topo e chama enter_guest(): ele salva o host de novo e retoma o guest.
+                // (return_to_guest() era `-> !` e sobrescrevia o contexto do host: o proximo brk
+                // retornaria para um endereco inexistente.)
             }
         }
         

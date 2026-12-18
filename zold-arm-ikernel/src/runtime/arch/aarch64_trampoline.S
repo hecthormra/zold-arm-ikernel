@@ -62,6 +62,10 @@ guest_context: .skip REGS_SIZE
 guest_ctx_save: .skip 8
 host_ctx_save: .skip 8
 
+// Volta para .text: tudo abaixo (macros e funcoes) e codigo executavel.
+// Sem isto, guest_enter caia em .data (nao executavel) e dava SIGSEGV.
+.text
+
 // Macro para salvar 31 registradores + sp
 // base = registro contendo ponteiro para RegContext
 .macro SAVE_REGS base
@@ -110,6 +114,33 @@ host_ctx_save: .skip 8
     mov sp, x16
 .endm
 
+// Restaura x0-x30 e sp do RegContext apontado por x17 e salta para o PC salvo.
+// x17 e a base e por isso e lido POR ULTIMO (LOAD_REGS carregava o proprio registrador-base
+// no meio da sequencia, e os ldp seguintes usavam o valor do guest como endereco -> SIGSEGV).
+// x16 e usado como temporario e alvo do salto: o x16 do guest nao e restaurado.
+.macro LOAD_REGS_JUMP
+    ldp x0, x1, [x17, #REG_X0]
+    ldp x2, x3, [x17, #REG_X2]
+    ldp x4, x5, [x17, #REG_X4]
+    ldp x6, x7, [x17, #REG_X6]
+    ldp x8, x9, [x17, #REG_X8]
+    ldp x10, x11, [x17, #REG_X10]
+    ldp x12, x13, [x17, #REG_X12]
+    ldp x14, x15, [x17, #REG_X14]
+    ldp x18, x19, [x17, #REG_X18]
+    ldp x20, x21, [x17, #REG_X20]
+    ldp x22, x23, [x17, #REG_X22]
+    ldp x24, x25, [x17, #REG_X24]
+    ldp x26, x27, [x17, #REG_X26]
+    ldp x28, x29, [x17, #REG_X28]
+    ldr x30, [x17, #REG_X30]
+    ldr x16, [x17, #REG_SP]
+    mov sp, x16
+    ldr x16, [x17, #REG_PC]
+    ldr x17, [x17, #REG_X17]
+    br x16
+.endm
+
 // Helper para load/store com variável global (usa adrp para PIC)
 .macro ADRP_GLOBAL reg, symbol
     adrp \reg, \symbol
@@ -138,16 +169,9 @@ guest_enter:
     str x2, [x1, #REG_PC]
     str x3, [x1, #REG_PSTATE]
 
-    // Salvar ponteiro guest_ctx (x0) em variável global (sobrevive a LOAD_REGS)
-    ADRP_GLOBAL x2, guest_ctx_save
-    str x0, [x2]
-
-1:  // Ponto de entrada do guest
-    LOAD_REGS x0          // Carregar registradores guest (clobber x0-x30, sp)
-    ADRP_GLOBAL x2, guest_ctx_save
-    ldr x17, [x2]         // Recuperar ponteiro guest_ctx
-    LDR_PC_FROM_CTX x2, x17  // Carregar PC guest
-    br x2                 // Saltar para PC guest
+1:  // Ponto de entrada do guest: carrega o contexto de x0 e salta para o PC guest
+    mov x17, x0
+    LOAD_REGS_JUMP
 
 2:  // Retorna aqui após SIGTRAP handler modificar ucontext e retornar
     mov x0, #0            // Retornar 0 = syscall pendente
@@ -162,16 +186,8 @@ guest_exit_syscall:
     // Salvar registradores host atuais no host_ctx (x1)
     SAVE_REGS x1
 
-    // Salvar ponteiro host_ctx (x1) em variável global
-    ADRP_GLOBAL x2, host_ctx_save
-    str x1, [x2]
-
-    // Carregar registradores guest do guest_ctx (x0)
-    LOAD_REGS x0
-
-    // Carregar PC guest do contexto guest
-    LDR_PC_FROM_CTX x2, x0
-    br x2                 // Saltar para PC guest (não retorna)
+    mov x17, x0
+    LOAD_REGS_JUMP
 
 // ============================================================
 // Funções auxiliares para uso direto do Rust
@@ -192,13 +208,5 @@ guest_save_host_regs:
 // void guest_restore_host_regs(void* host_ctx);
 // Não retorna (salta para host PC salvo no contexto).
 guest_restore_host_regs:
-    // Salvar ponteiro host_ctx (x0) em variável global
-    ADRP_GLOBAL x1, host_ctx_save
-    str x0, [x1]
-
-    LOAD_REGS x0              // Restaurar registradores host
-
-    ADRP_GLOBAL x1, host_ctx_save
-    ldr x1, [x1]              // Recuperar ponteiro host_ctx
-    LDR_PC_FROM_CTX x1, x1    // Carregar PC host
-    br x1                     // Saltar para host PC (não retorna)
+    mov x17, x0
+    LOAD_REGS_JUMP
