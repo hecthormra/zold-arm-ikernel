@@ -73,7 +73,7 @@ guest_context: .skip REGS_SIZE
     stp x26, x27, [\base, #REG_X26]
     stp x28, x29, [\base, #REG_X28]
     str x30, [\base, #REG_X30]
-    // sp: mover para x16, depois store (sp não pode ser operand de STR/LDR)
+    // sp: mover para x16, depois store (sp não pode ser operand de STR)
     mov x16, sp
     add x17, \base, #REG_SP
     str x16, [x17]
@@ -103,7 +103,7 @@ guest_context: .skip REGS_SIZE
     mov sp, x16
 .endm
 
-// Helper para store/load PC e PSTATE (offsets 256, 264 > 255)
+// Helper para store PC e PSTATE (offsets 256, 264 > 255)
 .macro STR_PC_PSTATE reg_pc, reg_pstate, base
     add x16, \base, #REG_PC
     str \reg_pc, [x16]
@@ -111,9 +111,21 @@ guest_context: .skip REGS_SIZE
     str \reg_pstate, [x16]
 .endm
 
+// Helper para load PC (offset 256 > 255)
 .macro LDR_PC base, reg_dest
     add x16, \base, #REG_PC
     ldr \reg_dest, [x16]
+.endm
+
+// Helper para store/load com offset > 255 (PC, PSTATE)
+.macro STR_OFFSET reg, base, offset
+    add x16, \base, #\offset
+    str \reg, [x16]
+.endm
+
+.macro LDR_OFFSET reg, base, offset
+    add x16, \base, #\offset
+    ldr \reg, [x16]
 .endm
 
 // ============================================================
@@ -123,28 +135,22 @@ guest_context: .skip REGS_SIZE
 // Retorna: x0 = 0 (syscall), x0 = 1 (exit), x0 = -1 (erro)
 // ============================================================
 guest_enter:
-    // Salvar registradores host
+    // Salvar registradores host (x1 = host_ctx)
     SAVE_REGS x1
     
-    // Salvar PC (próxima instrução após chamada) e PSTATE
-    adr x2, 1f
+    // Salvar PC de retorno (label 2) e PSTATE no host_ctx
+    adr x2, 2f
     mrs x3, spsr_el1
     STR_PC_PSTATE x2, x3, x1
-1:
     
-    // Carregar registradores guest
-    LOAD_REGS x0
+1:  // Ponto de entrada do guest
+    mov x17, x0           // Salvar ponteiro guest_ctx (x17 = scratch IP0)
+    LOAD_REGS x0          // Carregar registradores guest (clobber x0-x30, sp)
+    LDR_OFFSET x2, x17, REG_PC  // Carregar PC guest do ponteiro salvo
+    br x2                 // Saltar para PC guest
     
-    // Carregar PC guest e saltar
-    LDR_PC x0, x2
-    br x2
-    
-    // ===== RETORNA AQUI APÓS SIGTRAP HANDLER RESTAURAR HOST =====
-    // Se chegamos aqui, o signal handler restaurou os registradores host
-    // e retornou. Agora x0-x30, sp são os do host.
-    
-    // Retornar para Rust: x0 = 0 indica syscall pendente
-    mov x0, #0
+2:  // Retorna aqui após SIGTRAP handler restaurar registradores host
+    mov x0, #0            // Retornar 0 = syscall pendente
     ret
 
 // ============================================================
@@ -152,20 +158,17 @@ guest_enter:
 // x0 = &guest_regs, x1 = &host_regs
 // ============================================================
 guest_exit_syscall:
-    // Salvar registradores guest atuais
+    // Salvar registradores guest atuais (x0 = guest_ctx)
     SAVE_REGS x0
-    // PC atual (depois do brk) - adr para label seguinte
+    // PC atual (depois do brk #0x80)
     adr x2, 2f
     mrs x3, spsr_el1
     STR_PC_PSTATE x2, x3, x0
 2:
-    
-    // Restaurar registradores host
-    LOAD_REGS x1
-    
-    // Restaurar PC host e saltar
-    LDR_PC x1, x2
-    br x2
+    mov x17, x1           // Salvar ponteiro host_ctx
+    LOAD_REGS x1          // Restaurar registradores host
+    LDR_OFFSET x2, x17, REG_PC  // Carregar PC host
+    br x2                 // Saltar para host PC
 
 // ============================================================
 // Funções auxiliares para uso direto do Rust
@@ -174,7 +177,7 @@ guest_exit_syscall:
 // Salva registradores host no buffer
 // void guest_save_host_regs(void* host_ctx);
 guest_save_host_regs:
-    SAVE_REGS x0
+    SAVE_REGS x0              // x0 = host_ctx
     adr x1, 1f
     mrs x2, spsr_el1
     STR_PC_PSTATE x1, x2, x0
@@ -184,6 +187,7 @@ guest_save_host_regs:
 // Restaura registradores host do buffer
 // void guest_restore_host_regs(void* host_ctx);
 guest_restore_host_regs:
-    LOAD_REGS x0
-    LDR_PC x0, x1
-    br x1
+    mov x17, x0               // Salvar ponteiro host_ctx
+    LOAD_REGS x0              // Restaurar registradores host
+    LDR_OFFSET x1, x17, REG_PC  // Carregar PC host
+    br x1                     // Saltar para host PC
