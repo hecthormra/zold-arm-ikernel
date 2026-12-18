@@ -19,7 +19,7 @@ type RuntimeHandle = jlong;
 /// # Safety
 /// Chamado via JNI.
 #[no_mangle]
-pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_createRuntime(
+pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeCreateRuntime(
     _env: JNIEnv,
     _class: JClass,
 ) -> jlong {
@@ -32,7 +32,7 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_createRuntime(
 /// # Safety
 /// Chamado via JNI.
 #[no_mangle]
-pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_destroyRuntime(
+pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeDestroyRuntime(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -48,7 +48,7 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_destroyRuntime(
 /// # Safety
 /// Chamado via JNI. `macho_data` deve ser um array de bytes válido.
 #[no_mangle]
-pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_loadMachO(
+pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeLoadMachO(
     env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -63,7 +63,15 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_loadMachO(
     };
     
     match Loader::load_into_memory(&data, &runtime.guest_mem) {
-        Ok(entry) => entry as jlong,
+        Ok(entry) => {
+            // Patch svc #0x80 -> brk #0x80 no código carregado.
+            // O initRuntime pode ter rodado ANTES do load (não havia código
+            // para patchar), então patcha novamente aqui para garantir.
+            if crate::runtime::arch::patch_svc_to_brk(&runtime.guest_mem).is_err() {
+                return 0;
+            }
+            entry as jlong
+        }
         Err(_) => 0,
     }
 }
@@ -73,7 +81,7 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_loadMachO(
 /// # Safety
 /// Chamado via JNI.
 #[no_mangle]
-pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_setupGuest(
+pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeSetupGuest(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -111,7 +119,7 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_setupGuest(
 /// # Safety
 /// Chamado via JNI.
 #[no_mangle]
-pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_runGuestIteration(
+pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeRunGuestIteration(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -156,7 +164,7 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_runGuestIteration(
 /// # Safety
 /// Chamado via JNI.
 #[no_mangle]
-pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_initRuntime(
+pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeInitRuntime(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -186,7 +194,7 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_initRuntime(
 /// # Safety
 /// Chamado via JNI.
 #[no_mangle]
-pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_getLog(
+pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeGetLog(
     env: JNIEnv,
     _class: JClass,
     handle: jlong,

@@ -18,14 +18,20 @@ class IkernelService : Service() {
         // Stack do guest (dentro do espaço de endereçamento iOS ARM64: 0x100000000 - 0x200000000)
         const val STACK_BASE: Long = 0x1FFF00000L  // ~16MB abaixo do topo de 4GB
         const val STACK_SIZE: Long = 1024 * 1024   // 1MB
+
+        // Guarda contra loops infinitos: o guest pode não fazer syscalls por
+        // tempo demais e o loop nativo não pode ser interrompido daqui.
+        private const val MAX_ITERATIONS = 20_000_000L
+        private const val MAX_EXECUTION_MS = 120_000L
     }
 
     private var isRunning = false
+    @Volatile private var stopRequested = false
+    private var guestThread: Thread? = null
     private val native = IkernelNative()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action
-        when (action) {
+        when (intent?.action) {
             ACTION_START -> startIkernel()
             ACTION_STOP -> stopIkernel()
         }
@@ -33,61 +39,118 @@ class IkernelService : Service() {
     }
 
     private fun startIkernel() {
+        // Não permitir execuções concorrentes: o wrapper JNI guarda um handle
+        // único, e threads paralelas operariam no mesmo runtime.
+        if (isRunning || guestThread?.isAlive == true) {
+            Log.w(TAG, "Execução já ativa; ignorando novo start")
+            return
+        }
+
         Log.i(TAG, "Iniciando ikernel via JNI")
+        isRunning = true
+        stopRequested = false
 
         if (!native.createRuntime()) {
             Log.e(TAG, "Falha ao criar runtime nativo")
+            isRunning = false
             return
         }
 
-        // Inicializar runtime (patch syscalls, signal handler)
-        val initResult = native.initRuntime()
-        if (initResult != 0) {
-            Log.e(TAG, "Falha ao inicializar runtime: $initResult")
-            native.destroyRuntime()
-            return
-        }
+        // A execução do guest bloqueia a thread (trampoline nativo), então roda
+        // em background para não travar o main thread (ANR) do Service.
+        val thread = Thread({
+            try {
+                // Carregar o Mach-O ANTES de initRuntime: o patch svc->brk
+                // precisa aplicar ao código já carregado na memória do guest.
+                val machoData = loadMachoFromAssets("test_guest.bin")
+                Log.i(TAG, "Mach-O carregado: ${machoData.size} bytes")
 
-        isRunning = true
-        Log.i(TAG, "Ikernel iniciado com sucesso")
+                val entry = native.loadMachO(machoData)
+                if (entry == 0L) {
+                    Log.e(TAG, "Falha ao carregar Mach-O na memória do guest")
+                    return@Thread
+                }
+                Log.i(TAG, "Entry point: 0x${entry.toString(16)}")
 
-        // Carregar Mach-O de teste dos assets
-        try {
-            val machoData = loadMachoFromAssets("test_guest.bin")
-            Log.i(TAG, "Mach-O carregado: ${machoData.size} bytes")
+                // Inicializar runtime (patch svc->brk no código carregado + handler de sinal)
+                val initResult = native.initRuntime()
+                if (initResult != 0) {
+                    Log.e(TAG, "Falha ao inicializar runtime: $initResult")
+                    return@Thread
+                }
+                Log.i(TAG, "Runtime inicializado (sinais e patch ok)")
 
-            val entry = native.loadMachO(machoData)
-            if (entry == 0L) {
-                Log.e(TAG, "Falha ao carregar Mach-O na memória do guest")
-                return
+                // Configurar registradores guest (stack + entry point)
+                val setupResult = native.setupGuest(entry, STACK_BASE, STACK_SIZE)
+                if (setupResult != 0) {
+                    Log.e(TAG, "Falha ao configurar guest: $setupResult")
+                    return@Thread
+                }
+                Log.i(TAG, "Guest configurado (stack: 0x${STACK_BASE.toString(16)}, pc: 0x${entry.toString(16)})")
+
+                Log.i(TAG, "Iniciando execução do guest...")
+                val exitResult = runGuestLoop()
+                Log.i(TAG, "Execução do guest finalizada: resultado=$exitResult")
+                Log.i(TAG, "Métricas: ${native.getLog()}")
+            } catch (e: Exception) {
+                Log.e(TAG, "Falha ao executar Mach-O: ${e.message}", e)
+            } finally {
+                native.destroyRuntime()
+                isRunning = false
+                guestThread = null
+                Log.i(TAG, "Runtime destruído")
             }
-            Log.i(TAG, "Entry point: 0x${entry.toString(16)}")
+        }, "zold-guest")
+        guestThread = thread
+        thread.start()
+    }
 
-            // Configurar registradores guest (stack + entry point)
-            val setupResult = native.setupGuest(entry, STACK_BASE, STACK_SIZE)
-            if (setupResult != 0) {
-                Log.e(TAG, "Falha ao configurar guest: $setupResult")
-                return
+    /**
+     * Executa uma iteração por vez, permitindo parada e limites de segurança.
+     * @return 0 = guest saiu, -1 = erro/timeout, -2 = parada solicitada
+     */
+    private fun runGuestLoop(): Int {
+        val start = System.currentTimeMillis()
+        var iterations = 0L
+        while (true) {
+            if (stopRequested) {
+                Log.i(TAG, "Parada solicitada pelo usuário")
+                return -2
             }
-            Log.i(TAG, "Guest configurado (stack: 0x${STACK_BASE.toString(16)}, pc: 0x${entry.toString(16)})")
-
-            // Executar loop guest até sair
-            Log.i(TAG, "Iniciando execução do guest...")
-            val exitResult = native.runUntilExit()
-            when (exitResult) {
-                0 -> Log.i(TAG, "Guest executado com sucesso")
-                -1 -> Log.e(TAG, "Erro durante execução do guest")
-                else -> Log.w(TAG, "Resultado inesperado: $exitResult")
+            val iterResult = native.runGuestIteration()
+            when (iterResult) {
+                1 -> return 0 // guest exited (syscall exit)
+                0 -> {
+                    iterations++
+                    if (iterations > MAX_ITERATIONS ||
+                        System.currentTimeMillis() - start > MAX_EXECUTION_MS) {
+                        Log.e(TAG, "Timeout: guest não saiu em $iterations iterações")
+                        return -1
+                    }
+                }
+                else -> {
+                    Log.e(TAG, "Erro na iteração do guest: $iterResult")
+                    return -1
+                }
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Falha ao executar Mach-O: ${e.message}", e)
         }
     }
 
     private fun stopIkernel() {
         Log.i(TAG, "Encerrando ikernel")
-        native.destroyRuntime()
+        stopRequested = true
         isRunning = false
+        // Espera a thread terminar a iteração atual para destruir o runtime
+        // com segurança (sem destroy concorrente no trampoline).
+        guestThread?.let { t ->
+            if (t.isAlive) {
+                t.join(2000)
+                if (t.isAlive) {
+                    Log.w(TAG, "Thread do guest ainda ativa após 2s; deixando finalizar")
+                }
+            }
+        }
+        // O finally da thread destrui o runtime (e zerou o handle) se ela terminou.
     }
 
     /**
@@ -104,8 +167,8 @@ class IkernelService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        if (isRunning) {
-            stopIkernel()
-        }
+        stopRequested = true
+        // A thread de execução (se ainda ativa) destruirá o runtime em seu finally.
+        // Não destruir aqui: o trampoline nativo pode estar na stack da thread.
     }
 }

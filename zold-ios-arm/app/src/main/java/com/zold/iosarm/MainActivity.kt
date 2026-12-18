@@ -72,11 +72,11 @@ class MainActivity : AppCompatActivity() {
         }
         startService(intent)
 
-        // Simula log de inicialização
+        // O runtime roda em thread de background e reporta no logcat (IkernelService).
         logAdapter.addLog("ikernel carregado (modo protótipo)")
-        logAdapter.addLog("Arena de memória compartilhada alocada: 64 MB")
-        logAdapter.addLog("Trap dispatcher ativo (svc #0x80)")
-        logAdapter.addLog("Runtime pronto")
+        logAdapter.addLog("Memória guest: 4 GB via mmap real no processo")
+        logAdapter.addLog("Trap dispatcher ativo (brk #0x80 → SIGILL/SIGTRAP)")
+        logAdapter.addLog("Executando em thread de background (detalhes no logcat)")
 
         runtimeStatus.text = getString(R.string.runtime_running)
         runtimeStatus.setTextColor(resources.getColor(R.color.colorSuccess, theme))

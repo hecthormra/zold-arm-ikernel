@@ -6,17 +6,17 @@ This file describes what is actually implemented in the code today, vs. what is 
 
 | Area | State | Notes |
 |---|---|---|
-| Mach-O parser | **implemented (read/validate)** | Parses headers, load commands, segments/sections, dylibs; bounds-checked; tests pass. Does **not** map segments into memory or resolve symbols. |
-| Runtime loop | **placeholder** | `Runtime::run()` is empty. No guest execution. |
-| Trap dispatch | **prototype** | Routes by syscall number; unknown -> `-ENOSYS`. No real `svc #0x80` interception (seccomp not wired). |
-| BSD syscalls | **stubs** | `getpid` returns 0, `exit` returns 0. `write/read/open/close/mmap/lseek/fcntl` return `-ENOSYS`. No fd table, no user-memory access. |
+| Mach-O parser/loader | **implemented (read/validate/load)** | Parses headers, load commands, segments/sections, dylibs; bounds-checked. `load_into_memory` maps segments into guest memory with real `mmap`/`mprotect` and copies data. Does **not** resolve symbols, do lazy binding, or run dyld. |
+| Runtime loop | **prototype (validated in qemu)** | ARM64 trampoline enters guest code natively; `svc #0x80` patched to `brk #0x80`, SIGILL/SIGTRAP handler modifies `ucontext` and returns; `exit` detected. A synthetic `write`+`exit` guest runs and exits 0 under qemu-aarch64. **Not validated on a physical Android device yet.** |
+| Trap dispatch | **prototype** | Routes by syscall number; unknown -> `-ENOSYS`. Trap uses `brk`/SIGILL+SIGTRAP (not seccomp). |
+| BSD syscalls | **partial** | `exit`, `read`, `write`, `close`, `getpid`, `lseek`, `open` implemented. All others return `-ENOSYS`. No fd table beyond basic ops, no thread/multiprocess. |
 | Mach traps | **stubs** | `mach_reply_port` returns a fixed port; others return `KERN_NOT_SUPPORTED`/noop. No real IPC. |
-| Memory / processes | **scaffold** | In-memory bookkeeping only; no real process creation, no ELF/Mach-O loading into an address space. |
-| Graphics | **selection only** | Picks Vulkan/GLES/CPU by availability; no rendering, no Metal/API translation. |
-| Android app | **UI prototype** | Starts/stops a foreground service and shows logs. No JNI/native ikernel integration; does not execute the runtime. |
-| Metrics | **implemented (in-process)** | Counters/timestamps for traps/syscalls/memory; exposed in-process, not wired to real guest activity. |
+| Memory / processes | **partial** | `GuestMemory` uses real `mmap`/`munmap`/`mprotect` (4 GB space at 0x100000000). Single guest process; no fork/exec/thread scheduler. |
+| Graphics | **selection only** | Picks Vulkan/GLES/CPU by availability; `supports_metal()` is false; no rendering. |
+| Android app | **JNI wired, device validation pending** | 7 JNI exports matching Kotlin symbols; loads `assets/test_guest.bin`; runs guest on a background thread with stop/timeout guards; debug APK builds. Last reported crash was a JNI export-name mismatch (`nativeCreateRuntime` vs `createRuntime`), fixed in this build — needs on-device retest. |
+| Metrics | **implemented (wired)** | Counters/timestamps for traps/syscalls/memory; exposed via `nativeGetLog`. |
 | Userland prep (fwprep) | **not implemented** | Documented only. No IPSW extraction / dyld shared cache handling. |
-| CI / Android packaging | **not implemented** | No CI workflow; no NDK/cargo-ndk packaging into the APK. |
+| CI / Android packaging | **manual** | No CI workflow; APK/`.so` built locally with the NDK and packaged via jniLibs. |
 
 ## What would be needed to run a tiny Mach-O "hello world"
 
@@ -30,5 +30,7 @@ This is the smallest realistic milestone (comparable to a small "macho-test" tha
 
 ## Test status
 
-- `zold-arm-ikernel`: `cargo test` passes (26 tests) — covers parser, dispatcher, graphics selection, monitor.
-- `zold-ios-arm`: Gradle project configured (AGP 8.7.3, compileSdk 35); APK build requires a local Android SDK/NDK.
+- `zold-arm-ikernel`: `cargo test` passes (36 tests) — parser, loader/memory/mmap, runtime loop, JNI logic, graphics selection, monitor.
+- qemu-aarch64: the synthetic guest (`write` + `exit`) runs and prints `Guest exited with code: 0`, process exit 0.
+- Android: `cargo build --target aarch64-linux-android --release` and `./gradlew assembleDebug` succeed; the APK contains the `.so` with all 7 `native*` JNI symbols and `assets/test_guest.bin`.
+- Physical Android device: **not tested in this environment** (VM without a device/logcat). The previously reported crash was a JNI export-name mismatch; fixed in this build, needs a real-device retest.

@@ -1,6 +1,6 @@
 # ZOLD ARM — iOS on Android Compatibility Runtime (experimental)
 
-**Status: early prototype / scaffold. Not able to run iOS userland yet.**
+**Status: early prototype. A synthetic ARM64 guest runs under qemu-aarch64; real iOS userland is not supported.**
 
 ZOLD ARM is an experimental, GPL-3.0-or-later project that aims to run compatible iOS ARM64 userland components on Android/Linux ARM64 **without root and without CPU emulation**. Android remains the host OS.
 
@@ -11,24 +11,27 @@ This repository contains two components:
 
 ## What works today (real)
 
-- **Mach-O parser (`zold-arm-ikernel/src/loader/`)**: validates Mach-O 64 LE/BE headers, load commands, segments/sections, and extracts basic metadata (entry point, dylibs). Includes bounds checking and unit tests.
-- **Trap dispatcher prototype (`runtime/trap.rs`)**: routes syscall numbers to a BSD stub and a Mach stub; unknown syscalls return `-ENOSYS` (38).
-- **BSD/Mach stubs (`darwin/bsd.rs`, `darwin/mach.rs`)**: only a few trivial calls return success (`getpid` returns a fixed pid, `exit` is acknowledged). `write/read/open/mmap/...` currently return `-ENOSYS` (no real guest memory/FD table yet).
-- **Runtime scaffolding (`runtime/`, `process/`, `memory/`, `monitor.rs`)**: in-memory structures for guest process tracking, shared arena, and metrics counters. No real process creation or code execution.
-- **Graphics backend selection (`graphics/`)**: selects Vulkan → OpenGL ES → CPU fallback based on compile-time features/runtime checks. No rendering/translation of Apple graphics APIs.
-- **Android app (`zold-ios-arm/`)**: UI, log list, and a foreground service that logs start/stop. **It does not load or execute the ikernel binary yet** (JNI/native integration is not implemented).
-- **Tests**: `cargo test` passes (parser + dispatcher + graphics selection + monitor).
+- **Mach-O parser + loader (`src/loader/`)**: validates Mach-O 64 LE/BE headers, load commands, segments/sections, extracts the entry point; `load_into_memory` maps each segment into the guest address space with real `mmap`/`mprotect` and copies the file data (bounds-checked, unit-tested).
+- **ARM64 guest execution (`runtime/arch/`, `runtime/mod.rs`)**: a trampoline enters guest code natively; guest `svc #0x80` is patched to `brk #0x80` and a SIGILL/SIGTRAP handler modifies the `ucontext` and returns, dispatching the syscall from the host. `exit` is detected and returns the exit code. **Validated under qemu-aarch64**: a synthetic guest that does `write` + `exit` runs and exits with code 0.
+- **BSD syscalls (`darwin/bsd.rs`)**: `exit`, `read`, `write`, `close`, `getpid`, `lseek`, `open` are implemented; all others return `-ENOSYS` explicitly (no simulation).
+- **Guest memory (`src/memory/guest.rs`)**: real `mmap`/`munmap`/`mprotect` over a 4 GB ARM64 space (base 0x100000000), not a `Vec`.
+- **JNI bridge (`src/jni/mod.rs`)**: 7 exports (`nativeCreateRuntime`, `nativeLoadMachO`, `nativeInitRuntime`, `nativeSetupGuest`, `nativeRunGuestIteration`, `nativeGetLog`, `nativeDestroyRuntime`), matching the Kotlin declarations.
+- **Android app (`zold-ios-arm/`)**: loads `assets/test_guest.bin`, runs the guest on a background thread (no main-thread ANR), with stop/timeout guards, and logs to logcat. Debug APK builds with the `.so`. **Physical-device validation is pending** (the last reported crash was a JNI name mismatch — fixed in this build).
+- **Graphics backend selection (`graphics/`)**: selects Vulkan → OpenGL ES → CPU fallback; `supports_metal()` is always `false`; no rendering.
+- **Metrics (`monitor.rs`)**: trap/syscall/memory counters wired into the runtime.
+- **Tests**: 36 pass on the host (parser, memory/mmap, runtime, JNI logic, graphics selection, monitor).
 
 ## What does NOT work (honest limitations)
 
-- **No iOS binaries can be executed yet.** `Runtime::run()` is a placeholder; there is no Mach-O loader into memory, no `svc #0x80` interception, no signal/exception handling, and no thread scheduler.
-- **No dyld / no shared cache / no frameworks.** Running real iOS userland requires dyld, the dyld shared cache, ObjC runtime, and many Apple frameworks — none of which are included or implemented.
-- **No seccomp trapping.** The design intends to intercept guest `svc #0x80` (see iDroid), but seccomp/userfaultfd wiring is not implemented.
-- **No JNI bridge.** The Android app does not package or invoke the Rust binary.
-- **No Metal / no graphics translation.** `supports_metal()` is always `false`.
+- **No real iOS userland.** Running SpringBoard/launchd/Apps needs dyld + the dyld shared cache, the ObjC runtime, Apple frameworks, Mach IPC, and many more syscalls — none implemented. Only small synthetic Mach-O binaries with `write`/`exit` (and a few BSD syscalls) are executed.
+- **No dyld / shared cache / frameworks / fwprep.** Documented only; the repo includes no Apple code.
+- **Syscall coverage is partial.** Unsupported syscalls return `-ENOSYS`; basic fd handling only, no threads/multiprocess, no guest-delivered signals beyond the trap handler.
+- **No graphics/Apple API translation.** `supports_metal()` is `false`; no rendering.
+- **No physical-device validation in this environment.** The APK builds and the guest path is validated in qemu-aarch64, but the Moto G35 test still needs a real device/logcat. The previously reported crash was a JNI export-name mismatch (now fixed), which still needs on-device confirmation.
+- **No seccomp/userfaultfd wiring.** Traps use the `brk`/SIGILL+SIGTRAP trampoline instead.
 - **No fwprep/userland preparation.** You must obtain Apple firmware/userland legally yourself; this repo does not include Apple code.
 
-**Realistic near-term goal:** load and run very small, self-contained ARM64 Mach-O test binaries (like a "hello" that issues a `write`/`exit` syscall) — not SpringBoard/iOS.
+**Realistic milestone achieved (prototype):** a small, self-contained ARM64 Mach-O that does `write` + `exit` loads, runs natively, and exits with code 0 — validated under qemu-aarch64. Real iOS apps (SpringBoard etc.) remain a much larger effort.
 
 ## Build
 
