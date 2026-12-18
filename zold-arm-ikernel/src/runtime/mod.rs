@@ -114,7 +114,14 @@ impl Runtime {
         // 1. Carregar Mach-O na memória do guest
         let entry = Loader::load_into_memory(macho_data, &self.guest_mem)
             .map_err(|e| format!("Falha ao carregar Mach-O: {:?}", e))?;
-        
+
+        // Inicializa o brk logo após o load, antes de mapear a stack, para que
+        // o heap do guest não colida com o stack e para que brk(0) funcione.
+        let brk_start = self.guest_mem.highest_addr().unwrap_or(entry);
+        self.guest_mem
+            .init_brk(brk_start)
+            .map_err(|e| format!("Falha ao inicializar brk: {:?}", e))?;
+
         // 2. Configurar stack inicial (dentro do espaço do guest: 0x100000000 - 0x200000000)
         // Stack cresce para baixo, então colocamos perto do topo do espaço de 4GB
         // Guest memory: base=0x100000000, size=0x100000000, max=0x200000000

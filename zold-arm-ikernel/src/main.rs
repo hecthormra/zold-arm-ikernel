@@ -153,57 +153,56 @@ fn create_test_macho() -> Vec<u8> {
 }
 
 fn main() {
-    println!("=== ZOLD ARM ikernel - Teste de execução guest ===");
-    
-    let macho_data = create_test_macho();
-    println!("Mach-O de teste criado: {} bytes", macho_data.len());
-    
-    // Verificar parsing
-    let guest_mem = Arc::new(create_default_guest_memory());
-    match Loader::load_into_memory(&macho_data, &guest_mem) {
-        Ok(entry) => {
-            println!("Mach-O carregado com sucesso!");
-            println!("Entry point: 0x{:x}", entry);
-            
-            // Debug: imprimir segmentos parseados
-            let parsed = Loader::parse(&macho_data).unwrap();
-            println!("Segmentos parseados:");
-            for seg in &parsed.segments {
-                println!("  {}: vmaddr=0x{:x}, vmsize=0x{:x}, fileoff=0x{:x}, filesize=0x{:x}, initprot={}", 
-                         seg.name, seg.vmaddr, seg.vmsize, seg.fileoff, seg.filesize, seg.initprot);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let guest_path = args
+        .iter()
+        .position(|a| a == "--guest" || a == "-g")
+        .and_then(|i| args.get(i + 1).cloned());
+
+    let macho_data = match guest_path {
+        Some(path) => match std::fs::read(&path) {
+            Ok(d) => {
+                println!("=== ZOLD ARM ikernel - execução guest ===");
+                println!("Guest: {} ({} bytes)", path, d.len());
+                d
             }
-            println!("Entry point (raw): {:?}", parsed.entry_point);
-            
-            // Verificar se código foi copiado
-            let mut code_buf = [0u8; 32];
-            match guest_mem.read(entry, &mut code_buf) {
-                Ok(_) => {
-                    println!("Primeiros 32 bytes do entry point:");
-                    for (i, chunk) in code_buf.chunks(4).enumerate() {
-                        let val = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                        println!("  0x{:08x}: 0x{:08x}", entry + i as u64 * 4, val);
-                    }
-                }
-                Err(e) => println!("Erro ao ler entry point: {:?}", e),
+            Err(e) => {
+                eprintln!("Falha ao ler {}: {}", path, e);
+                std::process::exit(1);
             }
+        },
+        None => {
+            let d = create_test_macho();
+            println!("=== ZOLD ARM ikernel - Teste de execução guest ===");
+            println!("Mach-O de teste criado: {} bytes", d.len());
+            d
         }
-        Err(e) => {
-            eprintln!("Falha ao carregar Mach-O: {:?}", e);
-            std::process::exit(1);
+    };
+
+    // Debug de parsing (sem executar).
+    if let Ok(parsed) = Loader::parse(&macho_data) {
+        match parsed.entry_point {
+            Some(e) => println!("Entry point: 0x{:x}", e),
+            None => println!("Entry point: não definido (sem LC_MAIN)"),
+        }
+        println!("Segmentos parseados:");
+        for seg in &parsed.segments {
+            println!(
+                "  {}: vmaddr=0x{:x}, vmsize=0x{:x}, initprot={}",
+                seg.name, seg.vmaddr, seg.vmsize, seg.initprot
+            );
         }
     }
-    
-    // Tentar executar (requer host ARM64)
+
     #[cfg(target_arch = "aarch64")]
     {
-        println!("\n--- Iniciando execução guest ---");
         let mut runtime = Runtime::new();
         match runtime.load_and_run(&macho_data) {
             Ok(exit_code) => println!("Guest exited with code: {}", exit_code),
             Err(e) => eprintln!("Erro na execução: {}", e),
         }
     }
-    
+
     #[cfg(not(target_arch = "aarch64"))]
     {
         println!("\n[Info] Execução guest requer host ARM64 (trampoline assembly apenas para aarch64)");
@@ -214,6 +213,6 @@ fn main() {
         println!("  4. cargo build --target aarch64-linux-android --release");
         println!("  5. Integre libzold_arm_ikernel.so no APK Android");
     }
-    
+
     println!("\n=== Teste concluído ===");
 }

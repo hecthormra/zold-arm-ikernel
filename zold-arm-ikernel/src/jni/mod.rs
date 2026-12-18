@@ -70,6 +70,11 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeLoadMachO(
             if crate::runtime::arch::patch_svc_to_brk(&runtime.guest_mem).is_err() {
                 return 0;
             }
+            // Inicializa o brk após o load (antes do setup da stack no nativeSetupGuest).
+            let brk_start = runtime.guest_mem.highest_addr().unwrap_or(entry as u64);
+            if runtime.guest_mem.init_brk(brk_start).is_err() {
+                return 0;
+            }
             entry as jlong
         }
         Err(_) => 0,

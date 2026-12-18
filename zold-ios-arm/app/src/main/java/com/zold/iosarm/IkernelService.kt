@@ -62,7 +62,14 @@ class IkernelService : Service() {
             try {
                 // Carregar o Mach-O ANTES de initRuntime: o patch svc->brk
                 // precisa aplicar ao código já carregado na memória do guest.
-                val machoData = loadMachoFromAssets("test_guest.bin")
+                // Prefere o guest de teste de memória (mmap/mprotect/munmap/brk);
+// cai para o guest simples se o ativo não existir.
+                val machoData = try {
+                    loadMachoFromAssets("mem_guest.bin")
+                } catch (_: Throwable) {
+                    Log.w(TAG, "mem_guest.bin não encontrado; usando test_guest.bin")
+                    loadMachoFromAssets("test_guest.bin")
+                }
                 Log.i(TAG, "Mach-O carregado: ${machoData.size} bytes")
 
                 val entry = native.loadMachO(machoData)

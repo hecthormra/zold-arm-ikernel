@@ -13,25 +13,26 @@ This repository contains two components:
 
 - **Mach-O parser + loader (`src/loader/`)**: validates Mach-O 64 LE/BE headers, load commands, segments/sections, extracts the entry point; `load_into_memory` maps each segment into the guest address space with real `mmap`/`mprotect` and copies the file data (bounds-checked, unit-tested).
 - **ARM64 guest execution (`runtime/arch/`, `runtime/mod.rs`)**: a trampoline enters guest code natively; guest `svc #0x80` is patched to `brk #0x80` and a SIGILL/SIGTRAP handler modifies the `ucontext` and returns, dispatching the syscall from the host. `exit` is detected and returns the exit code. **Validated under qemu-aarch64**: a synthetic guest that does `write` + `exit` runs and exits with code 0.
-- **BSD syscalls (`darwin/bsd.rs`)**: `exit`, `read`, `write`, `close`, `getpid`, `lseek`, `open` are implemented; all others return `-ENOSYS` explicitly (no simulation).
-- **Guest memory (`src/memory/guest.rs`)**: real `mmap`/`munmap`/`mprotect` over a 4 GB ARM64 space (base 0x100000000), not a `Vec`.
+- **Memory-syscall guest test (`examples/mem_guest.s` + `examples/gen_mem_macho.rs`)**: a guest that mmaps, writes, `mprotect`s to READ, reads back, `munmap`s, and grows/shrinks the `brk` prints `MEMOK` and exits 0 — validated under qemu-aarch64.
+- **BSD + memory syscalls (`darwin/bsd.rs`)**: `exit`, `read`, `write`, `close`, `getpid`, `lseek`, `open`, plus guest-memory `mmap`/`munmap`/`mprotect`/`madvise`/`msync`/`mincore` and a runtime `brk` extension, are implemented; unsupported syscalls return `-ENOSYS` explicitly (no simulation).
+- **Guest memory (`src/memory/guest.rs`)**: a split/merge region allocator over a 4 GB ARM64 space (base 0x100000000) with real `mmap`/`munmap`/`mprotect`, anonymous/file mappings, partial `munmap`/`mprotect` (with rollback), bounded `read`/`write`, and a `brk` extension — not a `Vec`.
 - **JNI bridge (`src/jni/mod.rs`)**: 7 exports (`nativeCreateRuntime`, `nativeLoadMachO`, `nativeInitRuntime`, `nativeSetupGuest`, `nativeRunGuestIteration`, `nativeGetLog`, `nativeDestroyRuntime`), matching the Kotlin declarations.
-- **Android app (`zold-ios-arm/`)**: loads `assets/test_guest.bin`, runs the guest on a background thread (no main-thread ANR), with stop/timeout guards, and logs to logcat. Debug APK builds with the `.so`. **Physical-device validation is pending** (the last reported crash was a JNI name mismatch — fixed in this build).
+- **Android app (`zold-ios-arm/`)**: prefers `assets/mem_guest.bin` (the memory-syscall test, falling back to `test_guest.bin`), runs the guest on a background thread (no main-thread ANR), with stop/timeout guards, and logs to logcat. The `.so` and debug APK are rebuilt with the memory syscalls; **physical-device validation is pending** (the last reported crash was a JNI name mismatch — fixed in this build).
 - **Graphics backend selection (`graphics/`)**: selects Vulkan → OpenGL ES → CPU fallback; `supports_metal()` is always `false`; no rendering.
 - **Metrics (`monitor.rs`)**: trap/syscall/memory counters wired into the runtime.
-- **Tests**: 36 pass on the host (parser, memory/mmap, runtime, JNI logic, graphics selection, monitor).
+- **Tests**: 51 pass on the host (parser, memory allocator/syscalls, runtime, JNI logic, graphics selection, monitor).
 
 ## What does NOT work (honest limitations)
 
 - **No real iOS userland.** Running SpringBoard/launchd/Apps needs dyld + the dyld shared cache, the ObjC runtime, Apple frameworks, Mach IPC, and many more syscalls — none implemented. Only small synthetic Mach-O binaries with `write`/`exit` (and a few BSD syscalls) are executed.
 - **No dyld / shared cache / frameworks / fwprep.** Documented only; the repo includes no Apple code.
-- **Syscall coverage is partial.** Unsupported syscalls return `-ENOSYS`; basic fd handling only, no threads/multiprocess, no guest-delivered signals beyond the trap handler.
+- **Syscall coverage is partial.** Unsupported syscalls return `-ENOSYS`; basic fd handling only, no threads/multiprocess, no guest-delivered signals beyond the trap handler. `brk` is a runtime extension (XNU has no `brk`; 17/69/214 are nosys), `madvise` validates but does not apply reclaim policies, `msync` is a no-op for private/anonymous mappings, and `mlock`/`munlock`/`mlockall`/`munlockall` return `ENOSYS`.
 - **No graphics/Apple API translation.** `supports_metal()` is `false`; no rendering.
 - **No physical-device validation in this environment.** The APK builds and the guest path is validated in qemu-aarch64, but the Moto G35 test still needs a real device/logcat. The previously reported crash was a JNI export-name mismatch (now fixed), which still needs on-device confirmation.
 - **No seccomp/userfaultfd wiring.** Traps use the `brk`/SIGILL+SIGTRAP trampoline instead.
 - **No fwprep/userland preparation.** You must obtain Apple firmware/userland legally yourself; this repo does not include Apple code.
 
-**Realistic milestone achieved (prototype):** a small, self-contained ARM64 Mach-O that does `write` + `exit` loads, runs natively, and exits with code 0 — validated under qemu-aarch64. Real iOS apps (SpringBoard etc.) remain a much larger effort.
+**Realistic milestone achieved (prototype):** a small, self-contained ARM64 Mach-O that does `write` + `exit` loads, runs natively, and exits with code 0 — validated under qemu-aarch64, including a guest that exercises `mmap`/`mprotect`/`munmap`/`brk` and prints `MEMOK`. Real iOS apps (SpringBoard etc.) remain a much larger effort.
 
 ## Build
 
