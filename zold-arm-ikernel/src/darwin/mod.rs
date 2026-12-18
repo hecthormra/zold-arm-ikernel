@@ -4,11 +4,11 @@
 //! Chamadas de sistema BSD, traps Mach, IPC e MIG (modelado após
 //! `kernel/bsd*.cpp`, `kernel/mach.cpp`, `kernel/mig.cpp` do iDroid).
 
-mod bsd;
-mod mach;
+pub mod bsd;
+pub mod mach;
 
-pub use bsd::Bsd;
-pub use mach::Mach;
+pub use bsd::*;
+pub use mach::*;
 
 /// Resultado de uma interface Darwin.
 pub type DarwinResult = u64;
@@ -31,8 +31,8 @@ impl Darwin {
     }
 
     /// Dispatch de syscall BSD pelo número.
-    pub fn bsd_syscall(&self, number: u64, args: [u64; 6]) -> DarwinResult {
-        self.bsd.syscall(number, args)
+    pub fn bsd_syscall(&self, mem: &crate::memory::GuestMemory, number: u64, args: [u64; 6]) -> DarwinResult {
+        self.bsd.syscall(mem, number, args)
     }
 
     /// Dispatch de trap Mach pelo número.

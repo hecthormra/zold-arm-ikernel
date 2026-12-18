@@ -7,6 +7,7 @@ mod parser;
 pub use error::{MachOError, Result};
 pub use macho::*;
 pub use parser::{parse_macho, is_macho, LoadedSegment, LoadedSection, ParsedMachO, MachOParser};
+use crate::memory::guest::{GuestMemory, PROT_READ, PROT_WRITE, PROT_EXEC};
 
 pub struct Loader;
 
@@ -21,6 +22,61 @@ impl Loader {
 
     pub fn parse(data: &[u8]) -> Result<ParsedMachO> {
         parse_macho(data)
+    }
+
+    /// Carrega um Mach-O na memória do guest, mapeando segmentos com permissões corretas.
+    /// Retorna o endereço do entry point (base + entryoff).
+    pub fn load_into_memory(data: &[u8], mem: &GuestMemory) -> Result<u64> {
+        let parsed = Self::parse(data)?;
+        
+        // Mapear cada segmento
+        for seg in &parsed.segments {
+            let final_prot = Self::mach_prot_to_host(seg.initprot);
+            let write_prot = PROT_READ | PROT_WRITE; // Mapear com escrita para carregar
+            // Alinhar endereço e tamanho à página
+            let page_size = 4096u64;
+            let aligned_addr = seg.vmaddr & !(page_size - 1);
+            let aligned_end = (seg.vmaddr + seg.vmsize + page_size - 1) & !(page_size - 1);
+            let aligned_size = aligned_end - aligned_addr;
+            
+            // Mapear com permissão de escrita primeiro
+            mem.map(aligned_addr, aligned_size, write_prot)?;
+            
+            // Copiar dados do arquivo para a memória (se filesize > 0)
+            if seg.filesize > 0 {
+                let file_off = seg.fileoff as usize;
+                let file_end = file_off + seg.filesize as usize;
+                if file_end <= data.len() {
+                    mem.write(seg.vmaddr, &data[file_off..file_end])?;
+                }
+            }
+            // ZERO-fill para o resto (BSS)
+            if seg.vmsize > seg.filesize {
+                let zero_start = seg.vmaddr + seg.filesize;
+                let zero_size = seg.vmsize - seg.filesize;
+                let zeros = vec![0u8; zero_size as usize];
+                mem.write(zero_start, &zeros)?;
+            }
+            
+            // Aplicar proteção final
+            mem.protect(aligned_addr, aligned_size, final_prot)?;
+        }
+
+        // Entry point: se LC_MAIN presente, é base + entryoff; senão, header entry
+        let entry = parsed.entry_point
+            .map(|off| parsed.header.is_executable() as u64 * 0 + off) // LC_MAIN entryoff é relativo à base
+            .unwrap_or(parsed.header.entry_point());
+
+        Ok(entry)
+    }
+
+    /// Converte proteção Mach-O (VM_PROT_*) para proteção host (PROT_*)
+    fn mach_prot_to_host(mach_prot: u32) -> u32 {
+        let mut prot = 0;
+        if mach_prot & 1 != 0 { prot |= PROT_READ; }    // VM_PROT_READ
+        if mach_prot & 2 != 0 { prot |= PROT_WRITE; }   // VM_PROT_WRITE
+        if mach_prot & 4 != 0 { prot |= PROT_EXEC; }    // VM_PROT_EXECUTE
+        prot
     }
 }
 

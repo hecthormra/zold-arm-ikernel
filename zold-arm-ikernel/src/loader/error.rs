@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use core::fmt;
+use crate::memory::guest::GuestMemError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MachOError {
@@ -13,6 +14,7 @@ pub enum MachOError {
     NotARM64,
     UnsupportedFileType,
     InvalidOffset,
+    MemoryError(String),
 }
 
 impl fmt::Display for MachOError {
@@ -27,10 +29,17 @@ impl fmt::Display for MachOError {
             MachOError::NotARM64 => write!(f, "not an ARM64 Mach-O binary"),
             MachOError::UnsupportedFileType => write!(f, "unsupported Mach-O file type"),
             MachOError::InvalidOffset => write!(f, "invalid file offset"),
+            MachOError::MemoryError(e) => write!(f, "memory error: {}", e),
         }
     }
 }
 
 impl core::error::Error for MachOError {}
+
+impl From<GuestMemError> for MachOError {
+    fn from(e: GuestMemError) -> Self {
+        MachOError::MemoryError(e.to_string())
+    }
+}
 
 pub type Result<T> = core::result::Result<T, MachOError>;

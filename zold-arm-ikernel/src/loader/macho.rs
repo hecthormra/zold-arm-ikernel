@@ -166,6 +166,12 @@ impl MachHeader64 {
     pub fn is_executable(&self) -> bool {
         self.filetype == FT_EXECUTE
     }
+
+    /// Entry point padrão (antigo, para executáveis sem LC_MAIN).
+    /// Em binários modernos, LC_MAIN é usado.
+    pub fn entry_point(&self) -> u64 {
+        0 // Placeholder; LC_MAIN deve ser usado
+    }
 }
 
 impl LoadCommand {
