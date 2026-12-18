@@ -176,19 +176,50 @@ extern "C" fn sigtrap_handler(
         return;
     };
 
-    // Encontrar offset válido do mcontext no ucontext
-    let mcontext_offset = find_mcontext_offset(ucontext);
-
-    // Extrair registradores guest do ucontext
-    if let Some(offset) = mcontext_offset {
-        if let Some(guest_regs) = unsafe { try_extract_at(ucontext, offset) } {
-            trampoline.guest_regs = guest_regs;
+    // Extrair registradores guest do ucontext e restaurar os registradores host.
+    #[cfg(target_os = "android")]
+    unsafe {
+        // Bionic (Android): ucontext_t.uc_mcontext ja tem o layout do kernel
+        // (fault_address, regs[31], sp, pc, pstate). Usar o struct tipado em
+        // vez de offsets heuristicos: no bionic o offset de uc_mcontext e
+        // 0xA8 (168), que NAO esta na lista heuristica do glibc (160..200).
+        // Sem isso o handler nao encontra o contexto e o brk se reproga.
+        let uc = ucontext as *mut libc::ucontext_t;
+        let mc = (*uc).uc_mcontext;
+        trampoline.guest_regs = RegContext {
+            x: mc.regs,
+            sp: mc.sp,
+            pc: mc.pc,
+            pstate: mc.pstate,
+        };
+        // Modificar ucontext para conter registradores host e PC de retorno.
+        // Quando este handler retornar, o kernel restaura o contexto e
+        // continua na execucao do host (label 2 em guest_enter).
+        let mc = &mut (*uc).uc_mcontext;
+        for i in 0..31 {
+            mc.regs[i] = trampoline.host_regs.x[i];
         }
+        mc.sp = trampoline.host_regs.sp;
+        mc.pc = trampoline.host_regs.pc;
+        mc.pstate = trampoline.host_regs.pstate;
+    }
 
-        // Modificar ucontext para conter registradores host e PC de retorno
-        // Quando este handler retornar, o kernel restaura o contexto do ucontext
-        // e continua na execução do host (label 2 em guest_enter)
-        unsafe { restore_host_in_ucontext(ucontext, offset, &trampoline.host_regs) };
+    #[cfg(not(target_os = "android"))]
+    {
+        // Encontrar offset válido do mcontext no ucontext (glibc/Linux).
+        let mcontext_offset = find_mcontext_offset(ucontext);
+
+        // Extrair registradores guest do ucontext
+        if let Some(offset) = mcontext_offset {
+            if let Some(guest_regs) = unsafe { try_extract_at(ucontext, offset) } {
+                trampoline.guest_regs = guest_regs;
+            }
+
+            // Modificar ucontext para conter registradores host e PC de retorno
+            // Quando este handler retornar, o kernel restaura o contexto do ucontext
+            // e continua na execução do host (label 2 em guest_enter)
+            unsafe { restore_host_in_ucontext(ucontext, offset, &trampoline.host_regs) };
+        }
     }
 
     IN_SIGNAL_HANDLER.store(false, Ordering::SeqCst);
@@ -196,6 +227,7 @@ extern "C" fn sigtrap_handler(
 
 /// Encontra o offset válido de uc_mcontext dentro de ucontext_t.
 /// Tenta múltiplos offsets conhecidos (glibc ~176, Android bionic varia).
+#[cfg(not(target_os = "android"))]
 fn find_mcontext_offset(uc: *mut libc::c_void) -> Option<usize> {
     for &offset in &[176usize, 200, 184, 160] {
         if unsafe { try_validate_at(uc, offset) } {
@@ -213,6 +245,7 @@ fn find_mcontext_offset(uc: *mut libc::c_void) -> Option<usize> {
 const SC_SP: usize = 31;
 const SC_PC: usize = 32;
 const SC_PSTATE: usize = 33;
+#[cfg(not(target_os = "android"))]
 
 unsafe fn try_validate_at(uc: *mut libc::c_void, mcontext_offset: usize) -> bool {
     let sigcontext = uc.byte_add(mcontext_offset) as *const u64;
@@ -233,6 +266,7 @@ unsafe fn try_validate_at(uc: *mut libc::c_void, mcontext_offset: usize) -> bool
 /// Escreve registradores host e PC de retorno no ucontext.
 /// Quando o signal handler retornar, o kernel restaura esses registradores
 /// e continua na execução do host.
+#[cfg(not(target_os = "android"))]
 unsafe fn restore_host_in_ucontext(
     uc: *mut libc::c_void,
     mcontext_offset: usize,
@@ -252,6 +286,7 @@ unsafe fn restore_host_in_ucontext(
 
 /// Extrai registradores ARM64 do ucontext_t (Linux/Android bionic).
 /// Tenta múltiplos offsets de uc_mcontext para ser robusto entre versões do libc.
+#[cfg(not(target_os = "android"))]
 fn extract_regs_from_ucontext(uc: *mut libc::c_void) -> Option<RegContext> {
     let offset = find_mcontext_offset(uc)?;
     unsafe { try_extract_at(uc, offset) }
@@ -264,6 +299,8 @@ fn extract_regs_from_ucontext(uc: *mut libc::c_void) -> Option<RegContext> {
 ///   sp:            offset 256
 ///   pc:            offset 264
 ///   pstate:        offset 272
+#[cfg(not(target_os = "android"))]
+
 unsafe fn try_extract_at(uc: *mut libc::c_void, mcontext_offset: usize) -> Option<RegContext> {
     let sigcontext = uc.byte_add(mcontext_offset) as *const u64;
 
@@ -371,7 +408,9 @@ mod tests {
         assert_eq!(0xd4201001u32, 0xd4201001);
     }
 
+    #[cfg(not(target_os = "android"))]
     #[test]
+
     fn test_sigcontext_indices_nao_tocam_reserved() {
         // Simula um sigcontext: fault_address + regs[31] + sp + pc + pstate + __reserved
         let mut sc = [0u64; 1 + 31 + 3 + 4];

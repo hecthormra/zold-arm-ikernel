@@ -7,7 +7,7 @@ This file describes what is actually implemented in the code today, vs. what is 
 | Area | State | Notes |
 |---|---|---|
 | Mach-O parser/loader | **implemented (read/validate/load)** | Parses headers, load commands, segments/sections, dylibs; bounds-checked. `load_into_memory` maps segments into guest memory with real `mmap`/`mprotect` and copies data. Does **not** resolve symbols, do lazy binding, or run dyld. |
-| Runtime loop | **prototype (validated in qemu)** | ARM64 trampoline enters guest code natively; `svc #0x80` patched to `brk #0x80`, SIGILL/SIGTRAP handler modifies `ucontext` and returns; `exit` detected. A synthetic `write`+`exit` guest runs and exits 0 under qemu-aarch64. **Not validated on a physical Android device yet.** |
+| Runtime loop | **prototype (validated in qemu)** | ARM64 trampoline enters guest code natively; `svc #0x80` patched to `brk #0x80`, SIGILL/SIGTRAP handler modifies `ucontext` and returns; `exit` detected. A synthetic `write`+`exit` guest runs and exits 0 under qemu-aarch64. On Android the handler uses the **typed bionic `ucontext_t`** (`uc_mcontext` at 0xA8) instead of glibc-style offset heuristics, so the trap is resumed correctly on device. **Not validated on a physical Android device yet.** |
 | Trap dispatch | **prototype** | Routes by syscall number; unknown -> `-ENOSYS`. Trap uses `brk`/SIGILL+SIGTRAP (not seccomp). |
 | BSD syscalls | **partial** | `exit`, `read`, `write`, `close`, `getpid`, `lseek`, `open` implemented. All others return `-ENOSYS`. No fd table beyond basic ops, no thread/multiprocess. |
 | Mach traps | **stubs** | `mach_reply_port` returns a fixed port; others return `KERN_NOT_SUPPORTED`/noop. No real IPC. |
