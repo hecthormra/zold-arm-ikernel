@@ -797,6 +797,12 @@ pub fn create_default_guest_memory() -> GuestMemory {
     GuestMemory::new(0x100000000, 0x100000000)
 }
 
+/// GuestMemory maior (8GB) para bundles com o dyld_shared_cache completo.
+/// O cache de iOS 16 tem imagens até ~0x217304000; o stack fica em 0x2f0000000.
+pub fn create_bundle_guest_memory() -> GuestMemory {
+    GuestMemory::new(0x100000000, 0x200000000)
+}
+
 #[cfg(test)]
 pub(crate) fn memory_test_lock() -> std::sync::MutexGuard<'static, ()> {
     // Testes de memória usam o mesmo range host 0x100000000; serializam para

@@ -260,7 +260,36 @@ qemu-aarch64 -L /usr/aarch64-linux-gnu \
   ./target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel --guest /tmp/mem_guest.bin
 ```
 
+# Guest de syscalls de memoria (mmap/mprotect/munmap/brk) -> MEMOK, exit 0
+cargo run --release --example gen_mem_macho /tmp/mem_guest.bin
+qemu-aarch64 -L /usr/aarch64-linux-gnu \
+  ./target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel --guest /tmp/mem_guest.bin
+
+# Teste embutido (hello + instrução ilegal + carry/errno) -> "builtin test: OK"
+# Ele roda apenas em host ARM64; sob qemu-aarch64 a validação é real.
+qemu-aarch64 -L /usr/aarch64-linux-gnu \
+  ./target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel
+
+# Asset embarcado no app (já regenerado com load commands padrão e x16)
+qemu-aarch64 -L /usr/aarch64-linux-gnu \
+  ./target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel \
+  --guest ../zold-ios-arm/app/src/main/assets/mem_guest.bin
+```
+
 O guest roda o binário ARM64 do runtime sob qemu; as syscalls Darwin são traduzidas por `Bsd::syscall` e atendidas pelo qemu/Linux. O guest de BSD aceita reexecucao (`mkdir` com `EEXIST`) e remove os arquivos/link no final. O `qemu-aarch64` precisa do sysroot cross (`-L /usr/aarch64-linux-gnu`) quando o binário do runtime é dinamico. O build do alvo `aarch64-unknown-linux-gnu` precisa do linker cruzado `aarch64-linux-gnu-gcc` (o build script injeta flags específicas de AArch64, como `--fix-cortex-a53-843419`), por isso o comando usa `RUSTFLAGS=-C linker=aarch64-linux-gnu-gcc`; um `.cargo/config.toml` local pode configurar esse linker para omitir a variável.
+
+A codificação de `brk #0x80` em AArch64 é `0xd4201000` (imediato nos bits 20:5); `0xd4201001` não é uma codificação válida. O handler de trap e o patch de `svc #0x80` usam `0xd4201000`, e o builtin test verifica que instruções diferentes disso (ex.: `udf`) abortam o guest com pc/instrução/sinal em vez de serem tratadas como syscall.
+
+### 5.5 Bundle/mini-dyld experimental (não é userland real)
+
+O runtime aceita `--bundle <raiz> --main <executavel>` e um carregador experimental (`src/loader/dyld.rs`, `src/bundle/`) mapeia o executável e dylibs de um diretório preparado, resolve algumas dependências/reexports e aplica alguns chained fixups. Isso **não** substitui o dyld real: símbolos indiretos (`N_INDR`) não são resolvidos, não há ObjC/frameworks/Mach IPC e o userland iOS real não é executado. Exemplo de verificação do limite conhecido:
+
+```bash
+qemu-aarch64 -L /usr/aarch64-linux-gnu \
+  ./target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel \
+  --bundle /caminho/do/bundle --main /caminho/do/bundle/bin/ps
+# Hoje esperado: erro "símbolo _memcpy não encontrado" (N_INDR não resolvido).
+```
 
 ---
 
@@ -280,9 +309,9 @@ Todo o código do ZOLD ARM está sob **GPL-3.0-or-later**. Consulte o arquivo `L
 |-------|--------|-----------|
 | 1 | ✅ | Inspecionar repositório e documentar arquitetura |
 | 2 | ✅ | Criar estrutura dos dois projetos |
-| 3 | 🟡 | Protótipo do runtime ARM64: trampoline, trap `brk #0x80`/SIGTRAP e stack inicial implementados; validados em qemu para guests sintéticos (write/exit, MEMOK, BSDOK). Execução em dispositivo Android físico: pendente. |
-| 4 | 🟡 | Parser Mach-O com validação; `load_into_memory` carrega segmentos em guest memory com mmap/mprotect e copia dados. Sem resolução de símbolos, lazy binding ou dyld. |
-| 5 | ✅ | Testes unitários (58 no lib + 1 de integracao) e guests qemu (MEMOK/BSDOK). |
+| 3 | 🟡 | Protótipo do runtime ARM64: trampoline, trap `brk #0x80` (encódigo real `0xd4201000`)/SIGTRAP com validação de instrução, ABI `x16` (BSD/Mach) + carry/errno e stack inicial implementados; validados em qemu pelo builtin test (hello/illegal/carry), MEMOK e BSDOK. Execução em dispositivo Android físico: pendente. |
+| 4 | 🟡 | Parser Mach-O com validação; `load_into_memory` carrega segmentos em guest memory com mmap/mprotect e copia dados. Carregamento standalone não resolve símbolos/lazy binding. Existe um mini-dyld experimental parcial (bundle/dylibs, alguns chained fixups), mas símbolos indiretos (`N_INDR`) não são resolvidos e `/bin/ps` falha com `_memcpy not found`. |
+| 5 | ✅ | Testes unitários (62 no lib + 1 de integração) e guests qemu (builtin test/hello/illegal/carry, MEMOK/BSDOK). |
 | 6 | 🟡 | Stubs/parcial de interfaces Darwin: superficie escalar/fd nova implementada e validada em qemu; syscalls não listadas retornam `-ENOSYS`. Sem threads/processos. |
 | 7 | ✅ | Seleção de backend gráfico (sem renderizacao/Metal). |
 | 8 | 🟡 | App Android de controle: JNI ligado e .so/APK debug compilam; validacao em dispositivo fisico pendente. |

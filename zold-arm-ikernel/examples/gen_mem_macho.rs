@@ -56,15 +56,18 @@ fn main() {
     const SEG_VADDR: u64 = 0x100001000; // 4GB + 0x1000 (abaixo do stack)
     const SEG_VMSIZE: u64 = 0x1000; // o blob cabe em uma página
 
+    // Comandos Mach-O padrão: SegmentCommand64/EntryPointCommand já incluem
+    // os 8 bytes de cmd/cmdsize; não escrever um cabeçalho duplicado.
+    let load_cmds_size = size_of::<SegmentCommand64>() + size_of::<EntryPointCommand>();
+    let data_off = (size_of::<MachHeader64>() + load_cmds_size + 15) & !15;
+
     let header = MachHeader64 {
         magic: MH_MAGIC_64_LE,
         cputype: CPU_TYPE_ARM64,
         cpusubtype: CPU_SUBTYPE_ARM64_ALL,
         filetype: FT_EXECUTE,
         ncmds: 2,
-        sizeofcmds: (size_of::<LoadCommand>() + size_of::<SegmentCommand64>()
-            + size_of::<LoadCommand>()
-            + size_of::<EntryPointCommand>()) as u32,
+        sizeofcmds: load_cmds_size as u32,
         flags: 0,
         reserved: 0,
     };
@@ -75,23 +78,6 @@ fn main() {
         )
     });
 
-    // O parser lê um LoadCommand (8 bytes) e depois o SegmentCommand64
-    // completo (com cmd/cmdsize) em offset+8; cmdsize externo = 8 + 72.
-    let seg_load_cmd = LoadCommand {
-        cmd: LC_SEGMENT_64,
-        cmdsize: (size_of::<LoadCommand>() + size_of::<SegmentCommand64>()) as u32,
-    };
-    buf.extend_from_slice(unsafe {
-        std::slice::from_raw_parts(
-            &seg_load_cmd as *const LoadCommand as *const u8,
-            size_of::<LoadCommand>(),
-        )
-    });
-
-    let header_and_loadcmds_size = size_of::<MachHeader64>()
-        + (size_of::<LoadCommand>() + size_of::<SegmentCommand64>())
-        + (size_of::<LoadCommand>() + size_of::<EntryPointCommand>());
-
     let mut segname = [0u8; 16];
     segname[..b"__TEXT".len()].copy_from_slice(b"__TEXT");
     let seg = SegmentCommand64 {
@@ -100,7 +86,7 @@ fn main() {
         segname,
         vmaddr: SEG_VADDR,
         vmsize: SEG_VMSIZE,
-        fileoff: header_and_loadcmds_size as u64,
+        fileoff: data_off as u64,
         filesize: blob.len() as u64,
         maxprot: 7, // RWX
         initprot: 7, // RWX (o guest escreve no buffer)
@@ -111,17 +97,6 @@ fn main() {
         std::slice::from_raw_parts(
             &seg as *const SegmentCommand64 as *const u8,
             size_of::<SegmentCommand64>(),
-        )
-    });
-
-    let main_load_cmd = LoadCommand {
-        cmd: LC_MAIN,
-        cmdsize: (size_of::<LoadCommand>() + size_of::<EntryPointCommand>()) as u32,
-    };
-    buf.extend_from_slice(unsafe {
-        std::slice::from_raw_parts(
-            &main_load_cmd as *const LoadCommand as *const u8,
-            size_of::<LoadCommand>(),
         )
     });
 
@@ -138,7 +113,7 @@ fn main() {
         )
     });
 
-    while buf.len() % 16 != 0 {
+    while buf.len() < data_off {
         buf.push(0);
     }
     buf.extend_from_slice(&blob);

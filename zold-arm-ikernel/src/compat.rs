@@ -134,17 +134,6 @@ fn macho_parse_segment_without_sections() {
         ));
     }
 
-    let cmd = LoadCommand {
-        cmd: LC_SEGMENT_64,
-        cmdsize: SegmentCommand64::SIZE as u32,
-    };
-    unsafe {
-        buf.extend_from_slice(core::slice::from_raw_parts(
-            &cmd as *const LoadCommand as *const u8,
-            LoadCommand::SIZE,
-        ));
-    }
-
     let mut segname = [0u8; 16];
     segname[..b"__TEXT".len()].copy_from_slice(b"__TEXT");
     let seg = SegmentCommand64 {

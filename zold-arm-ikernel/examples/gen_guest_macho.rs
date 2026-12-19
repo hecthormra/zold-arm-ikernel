@@ -72,9 +72,7 @@ fn main() {
         cpusubtype: CPU_SUBTYPE_ARM64_ALL,
         filetype: FT_EXECUTE,
         ncmds: 2,
-        sizeofcmds: (size_of::<LoadCommand>() + size_of::<SegmentCommand64>()
-            + size_of::<LoadCommand>()
-            + size_of::<EntryPointCommand>()) as u32,
+        sizeofcmds: (size_of::<SegmentCommand64>() + size_of::<EntryPointCommand>()) as u32,
         flags: 0,
         reserved: 0,
     };
@@ -85,22 +83,10 @@ fn main() {
         )
     });
 
-    // O parser lê um LoadCommand (8 bytes) e depois o SegmentCommand64
-    // completo (com cmd/cmdsize) em offset+8; cmdsize externo = 8 + 72.
-    let seg_load_cmd = LoadCommand {
-        cmd: LC_SEGMENT_64,
-        cmdsize: (size_of::<LoadCommand>() + size_of::<SegmentCommand64>()) as u32,
-    };
-    buf.extend_from_slice(unsafe {
-        std::slice::from_raw_parts(
-            &seg_load_cmd as *const LoadCommand as *const u8,
-            size_of::<LoadCommand>(),
-        )
-    });
-
-    let header_and_loadcmds_size = size_of::<MachHeader64>()
-        + (size_of::<LoadCommand>() + size_of::<SegmentCommand64>())
-        + (size_of::<LoadCommand>() + size_of::<EntryPointCommand>());
+    // Comandos Mach-O padrão: SegmentCommand64/EntryPointCommand já incluem
+    // os 8 bytes de cmd/cmdsize; não escrever um cabeçalho duplicado.
+    let header_and_loadcmds_size =
+        MachHeader64::SIZE + (size_of::<SegmentCommand64>() + size_of::<EntryPointCommand>());
 
     let mut segname = [0u8; 16];
     segname[..b"__TEXT".len()].copy_from_slice(b"__TEXT");
@@ -121,17 +107,6 @@ fn main() {
         std::slice::from_raw_parts(
             &seg as *const SegmentCommand64 as *const u8,
             size_of::<SegmentCommand64>(),
-        )
-    });
-
-    let main_load_cmd = LoadCommand {
-        cmd: LC_MAIN,
-        cmdsize: (size_of::<LoadCommand>() + size_of::<EntryPointCommand>()) as u32,
-    };
-    buf.extend_from_slice(unsafe {
-        std::slice::from_raw_parts(
-            &main_load_cmd as *const LoadCommand as *const u8,
-            size_of::<LoadCommand>(),
         )
     });
 

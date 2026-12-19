@@ -3,6 +3,7 @@
 //! zold-arm-ikernel — runtime e camada de compatibilidade iOS sobre Android ARM64.
 //! Módulos independentes: loader, darwin, bsd, mach, runtime, memory, process, graphics, android, monitor.
 
+pub mod bundle;
 pub mod loader;
 pub mod darwin;
 pub mod bsd;

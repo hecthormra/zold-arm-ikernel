@@ -2,7 +2,7 @@
 //
 // bsd_guest.s — teste de syscalls BSD escalares/fd + stack inicial (ABI Darwin arm64).
 //
-// Executa via `brk #0x80` com x8 = número da syscall (switch do runtime):
+// Executa via `brk #0x80` com x16 = número da syscall (switch do runtime):
 //   valida argc/argv/envp/auxv (AT_PAGESZ=16384, AT_ENTRY!=0, AT_RANDOM,
 //   AT_EXECFN==argv[0], AT_UID==0, AT_NULL)
 //   getuid/geteuid/getgid/getegid/getppid
@@ -80,19 +80,19 @@ auxv_done:
 
         // ---- identidade ----
         mov     x0, #0
-        mov     x8, #24                   // getuid
+        mov     x16, #24                   // getuid
         brk     #0x80
         tbnz    x0, #63, fail91
-        mov     x8, #25                   // geteuid
+        mov     x16, #25                   // geteuid
         brk     #0x80
         tbnz    x0, #63, fail91
-        mov     x8, #47                   // getgid
+        mov     x16, #47                   // getgid
         brk     #0x80
         tbnz    x0, #63, fail91
-        mov     x8, #43                   // getegid
+        mov     x16, #43                   // getegid
         brk     #0x80
         tbnz    x0, #63, fail91
-        mov     x8, #39                   // getppid (runtime = init)
+        mov     x16, #39                   // getppid (runtime = init)
         brk     #0x80
         cmp     x0, #1
         b.ne    fail91
@@ -101,7 +101,7 @@ auxv_done:
         add     x0, x20, #0x100            // tp
         add     x1, x20, #0x200            // tzp
         add     x2, x20, #0x300            // mach_absolute_time
-        mov     x8, #116
+        mov     x16, #116
         brk     #0x80
         cmp     x0, #0
         b.lt    fail92
@@ -124,7 +124,7 @@ auxv_done:
         adr     x0, path_file
         mov     x1, #0x601                 // O_WRONLY|O_CREAT|O_TRUNC
         mov     x2, #0644
-        mov     x8, #5                     // open
+        mov     x16, #5                     // open
         brk     #0x80
         cmp     x0, #0
         b.lt    fail93o
@@ -132,33 +132,33 @@ auxv_done:
         mov     x0, x22
         adr     x1, msg_ok2
         mov     x2, #2
-        mov     x8, #4                     // write
+        mov     x16, #4                     // write
         brk     #0x80
         cmp     x0, #0
         b.lt    fail93w
         mov     x0, x22
-        mov     x8, #6                     // close
+        mov     x16, #6                     // close
         brk     #0x80
         cmp     x0, #0
         b.ne    fail93c
         adr     x0, path_file
         mov     x1, #0                     // F_OK
-        mov     x8, #33                    // access
+        mov     x16, #33                    // access
         brk     #0x80
         cmp     x0, #0
         b.ne    fail93a
         adr     x0, path_file
         mov     x1, #4                     // R_OK
-        mov     x8, #33
+        mov     x16, #33
         brk     #0x80
         cmp     x0, #0
         b.ne    fail93b
         adr     x0, path_file
-        mov     x8, #10                    // unlink
+        mov     x16, #10                    // unlink
         brk     #0x80
         cmp     x0, #0
         b.ne    fail93u
-        mov     x8, #33                    // access -> deve falhar (ENOENT)
+        mov     x16, #33                    // access -> deve falhar (ENOENT)
         brk     #0x80
         cmp     x0, #0
         b.ge    fail93x
@@ -168,7 +168,7 @@ auxv_done:
         adr     x0, path_target
         mov     x1, #0x601                 // O_WRONLY|O_CREAT|O_TRUNC
         mov     x2, #0644
-        mov     x8, #5                     // open
+        mov     x16, #5                     // open
         brk     #0x80
         cmp     x0, #0
         b.lt    fail94
@@ -176,26 +176,26 @@ auxv_done:
         mov     x0, x22
         adr     x1, msg_ok2
         mov     x2, #2
-        mov     x8, #4                     // write
+        mov     x16, #4                     // write
         brk     #0x80
         cmp     x0, #0
         b.lt    fail94
         mov     x0, x22
-        mov     x8, #6                     // close
+        mov     x16, #6                     // close
         brk     #0x80
         cmp     x0, #0
         b.ne    fail94
 
         adr     x0, path_target
         adr     x1, path_link
-        mov     x8, #57                    // symlink
+        mov     x16, #57                    // symlink
         brk     #0x80
         cmp     x0, #0
         b.ne    fail94
         adr     x0, path_link
         add     x1, x20, #0x800            // buffer
         mov     x2, #256
-        mov     x8, #58                    // readlink
+        mov     x16, #58                    // readlink
         brk     #0x80
         cmp     x0, #0
         b.lt    fail94
@@ -206,12 +206,12 @@ auxv_done:
         bl      strcmp
         cbnz    x0, fail94
         adr     x0, path_link
-        mov     x8, #10
+        mov     x16, #10
         brk     #0x80
         cmp     x0, #0
         b.ne    fail94
         adr     x0, path_target
-        mov     x8, #10
+        mov     x16, #10
         brk     #0x80
         cmp     x0, #0
         b.ne    fail94
@@ -219,7 +219,7 @@ auxv_done:
         // ---- mkdir (aceita EEXIST em reexecução) + access ----
         adr     x0, path_dir
         mov     x1, #0755
-        mov     x8, #136                   // mkdir
+        mov     x16, #136                   // mkdir
         brk     #0x80
         cmp     x0, #0
         b.eq    mkdir_ok
@@ -229,14 +229,14 @@ auxv_done:
 mkdir_ok:
         adr     x0, path_dir
         mov     x1, #0
-        mov     x8, #33
+        mov     x16, #33
         brk     #0x80
         cmp     x0, #0
         b.ne    fail95
 
         // ---- pipe/dup/dup2/fcntl ----
         add     x0, x20, #0x400            // int fds[2]
-        mov     x8, #42                    // pipe
+        mov     x16, #42                    // pipe
         brk     #0x80
         cmp     x0, #0
         b.ne    fail96
@@ -246,14 +246,14 @@ mkdir_ok:
         mov     x0, x22
         adr     x1, msg_hi
         mov     x2, #3                     // "hi\0"
-        mov     x8, #4
+        mov     x16, #4
         brk     #0x80
         cmp     x0, #0
         b.lt    fail96
         mov     x0, x21
         add     x1, x20, #0x800
         mov     x2, #3
-        mov     x8, #3                     // read
+        mov     x16, #3                     // read
         brk     #0x80
         cmp     x0, #0
         b.lt    fail96
@@ -263,7 +263,7 @@ mkdir_ok:
         cbnz    x0, fail96
 
         mov     x0, x21
-        mov     x8, #41                    // dup
+        mov     x16, #41                    // dup
         brk     #0x80
         cmp     x0, #0
         b.lt    fail96
@@ -273,14 +273,14 @@ mkdir_ok:
         mov     x0, x22
         adr     x1, msg_dup
         mov     x2, #4                     // "dup\0"
-        mov     x8, #4
+        mov     x16, #4
         brk     #0x80
         cmp     x0, #0
         b.lt    fail96
         mov     x0, x23
         add     x1, x20, #0x800
         mov     x2, #4
-        mov     x8, #3
+        mov     x16, #3
         brk     #0x80
         cmp     x0, #0
         b.lt    fail96
@@ -291,21 +291,21 @@ mkdir_ok:
 
         mov     x0, x21
         mov     x1, #20                    // fd alvo inexistente
-        mov     x8, #90                    // dup2 (aloca)
+        mov     x16, #90                    // dup2 (aloca)
         brk     #0x80
         cmp     x0, #0
         b.ne    fail96
         mov     x0, x22
         adr     x1, msg_dup2
         mov     x2, #5                     // "dup2\0"
-        mov     x8, #4
+        mov     x16, #4
         brk     #0x80
         cmp     x0, #0
         b.lt    fail96
         mov     x0, #20
         add     x1, x20, #0x800
         mov     x2, #5
-        mov     x8, #3
+        mov     x16, #3
         brk     #0x80
         cmp     x0, #0
         b.lt    fail96
@@ -315,28 +315,28 @@ mkdir_ok:
         cbnz    x0, fail96
 
         mov     x0, x22
-        mov     x8, #41                    // dup(w) -> w2
+        mov     x16, #41                    // dup(w) -> w2
         brk     #0x80
         cmp     x0, #0
         b.lt    fail96
         mov     x23, x0
         mov     x0, x21
         mov     x1, x23
-        mov     x8, #90                    // dup2(r, w2) substitui w2
+        mov     x16, #90                    // dup2(r, w2) substitui w2
         brk     #0x80
         cmp     x0, #0
         b.ne    fail96
         mov     x0, x22
         adr     x1, msg_dup2
         mov     x2, #5
-        mov     x8, #4
+        mov     x16, #4
         brk     #0x80
         cmp     x0, #0
         b.lt    fail96
         mov     x0, x23
         add     x1, x20, #0x800
         mov     x2, #5
-        mov     x8, #3
+        mov     x16, #3
         brk     #0x80
         cmp     x0, #0
         b.lt    fail96
@@ -346,7 +346,7 @@ mkdir_ok:
         cbnz    x0, fail96
 
         mov     x0, x22
-        mov     x8, #41
+        mov     x16, #41
         brk     #0x80
         cmp     x0, #0
         b.lt    fail96
@@ -355,7 +355,7 @@ mkdir_ok:
         mov     x0, x22
         mov     x1, #0
         mov     x2, #0
-        mov     x8, #92                    // fcntl
+        mov     x16, #92                    // fcntl
         brk     #0x80
         cmp     x0, #0
         b.lt    fail96
@@ -363,14 +363,14 @@ mkdir_ok:
         mov     x0, x23
         adr     x1, msg_fcntl
         mov     x2, #6                     // "fcntl\0"
-        mov     x8, #4
+        mov     x16, #4
         brk     #0x80
         cmp     x0, #0
         b.lt    fail96
         mov     x0, x21
         add     x1, x20, #0x800
         mov     x2, #6
-        mov     x8, #3
+        mov     x16, #3
         brk     #0x80
         cmp     x0, #0
         b.lt    fail96
@@ -383,21 +383,21 @@ mkdir_ok:
         mov     x0, x22
         mov     x1, #1
         mov     x2, #0
-        mov     x8, #92
+        mov     x16, #92
         brk     #0x80
         cmp     x0, #0
         b.ne    fail96
         mov     x0, x22
         mov     x1, #2
         mov     x2, #1
-        mov     x8, #92
+        mov     x16, #92
         brk     #0x80
         cmp     x0, #0
         b.ne    fail96
         mov     x0, x22
         mov     x1, #1
         mov     x2, #0
-        mov     x8, #92
+        mov     x16, #92
         brk     #0x80
         cmp     x0, #1
         b.ne    fail96
@@ -406,7 +406,7 @@ mkdir_ok:
         mov     x0, #1
         ldr     x1, =0x40087468
         add     x2, x20, #0x900
-        mov     x8, #54                    // ioctl
+        mov     x16, #54                    // ioctl
         brk     #0x80
         cmp     x0, #0
         b.eq    ioctl_ok
@@ -420,10 +420,10 @@ ioctl_ok:
         mov     x0, #1
         adr     x1, msg_ok
         mov     x2, #6
-        mov     x8, #4
+        mov     x16, #4
         brk     #0x80
         mov     x0, #0
-        mov     x8, #1                     // exit
+        mov     x16, #1                     // exit
         brk     #0x80
 
 fail90:  mov     x0, #90
@@ -458,7 +458,7 @@ fail97:  mov     x0, #97
         b       exit
 
 exit:
-        mov     x8, #1
+        mov     x16, #1
         brk     #0x80
 
 // strcmp(x0 = s1, x1 = s2) -> x0 = 0 se iguais, 1 se diferentes

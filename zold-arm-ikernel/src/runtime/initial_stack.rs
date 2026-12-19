@@ -109,7 +109,7 @@ pub fn setup_initial_stack(
     let stack_top = stack_base
         .checked_add(stack_size)
         .ok_or("overflow ao calcular o topo da stack")?;
-    if stack_top > 0x2000_00000 {
+    if stack_top > 0x3000_00000 {
         return Err("stack fora do espaco de enderecamento do guest".into());
     }
 

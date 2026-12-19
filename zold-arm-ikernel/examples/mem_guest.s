@@ -2,7 +2,7 @@
 //
 // mem_guest.s — teste de syscalls de memória para o runtime ARM64 (ABI Darwin/XNU).
 //
-// Executa, via `brk #0x80` (o switch do runtime) com x8 = número da syscall:
+// Executa, via `brk #0x80` (o switch do runtime) com x16 = número da syscall:
 //   mmap(197) anônimo 0x1000 RW
 //   store 'A' no mapping (testa escrita)
 //   mprotect(74) PROT_READ
@@ -26,7 +26,7 @@ _main:
         mov     x0, #1
         adr     x1, msg_ok
         mov     x2, #6
-        mov     x8, #4                  // write
+        mov     x16, #4                  // write
         brk     #0x80
 
         // mmap(NULL, 0x1000, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0)
@@ -36,7 +36,7 @@ _main:
         mov     x3, #0x1002             // MAP_PRIVATE(0x2) | MAP_ANON(0x1000)
         mov     x4, #-1                 // fd = -1 (anônimo)
         mov     x5, #0                  // offset
-        mov     x8, #197                // mmap
+        mov     x16, #197                // mmap
         brk     #0x80
         cmp     x0, #0
         b.lt    fail10
@@ -53,7 +53,7 @@ _main:
         mov     x3, #0
         mov     x4, #0
         mov     x5, #0
-        mov     x8, #74                 // mprotect
+        mov     x16, #74                 // mprotect
         brk     #0x80
         cmp     x0, #0
         b.ne    fail20
@@ -66,14 +66,14 @@ _main:
         // munmap(mapping, 0x1000)
         mov     x0, x6
         mov     x1, #0x1000
-        mov     x8, #73                 // munmap
+        mov     x16, #73                 // munmap
         brk     #0x80
         cmp     x0, #0
         b.ne    fail40
 
         // brk(0) -> break inicial (deve ser > 0 após init_brk no load)
         mov     x0, #0
-        mov     x8, #214                // brk (extensão do runtime)
+        mov     x16, #214                // brk (extensão do runtime)
         brk     #0x80
         cmp     x0, #0
         b.le    fail50
@@ -84,7 +84,7 @@ _main:
         add     x9, x9, #0x2000
         mov     x0, x6
         add     x0, x0, #0x2000
-        mov     x8, #214
+        mov     x16, #214
         brk     #0x80
         cmp     x0, x9
         b.ne    fail60
@@ -100,7 +100,7 @@ _main:
 
         // shrink brk de volta para current
         mov     x0, x6
-        mov     x8, #214
+        mov     x16, #214
         brk     #0x80
         cmp     x0, x6
         b.ne    fail80
@@ -109,10 +109,10 @@ _main:
         mov     x0, #1
         adr     x1, msg_ok
         mov     x2, #6
-        mov     x8, #4                  // write
+        mov     x16, #4                  // write
         brk     #0x80
         mov     x0, #0
-        mov     x8, #1                  // exit
+        mov     x16, #1                  // exit
         brk     #0x80
 
 fail10:  mov     x0, #10
@@ -133,7 +133,7 @@ fail80:  mov     x0, #80
         b       exit
 
 exit:
-        mov     x8, #1                  // exit
+        mov     x16, #1                  // exit
         brk     #0x80
 
 // Dados na mesma seção .text para o blob flat ficar contínuo.

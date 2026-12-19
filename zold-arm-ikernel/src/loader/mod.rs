@@ -2,10 +2,12 @@
 
 mod error;
 pub mod macho;
+mod dyld;
 mod parser;
 
 pub use error::{MachOError, Result};
 pub use macho::*;
+pub use dyld::load_bundle;
 pub use parser::{parse_macho, is_macho, LoadedSegment, LoadedSection, ParsedMachO, MachOParser};
 use crate::memory::guest::{GuestMemory, PROT_READ, PROT_WRITE, PROT_EXEC};
 

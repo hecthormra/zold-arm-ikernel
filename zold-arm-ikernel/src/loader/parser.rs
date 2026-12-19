@@ -32,6 +32,7 @@ pub struct ParsedMachO {
     pub segments: Vec<LoadedSegment>,
     pub entry_point: Option<u64>,
     pub dynamic_linker: Option<String>,
+    pub install_name: Option<String>,
     pub dylibs: Vec<String>,
 }
 
@@ -69,6 +70,7 @@ impl<'a> MachOParser<'a> {
         let mut segments = Vec::new();
         let mut entry_point: Option<u64> = None;
         let mut dynamic_linker: Option<String> = None;
+        let mut install_name: Option<String> = None;
         let mut dylibs: Vec<String> = Vec::new();
 
         let mut offset = cmd_start;
@@ -90,12 +92,12 @@ impl<'a> MachOParser<'a> {
 
             match cmd.cmd {
                 LC_SEGMENT_64 => {
-                    let seg = self.parse_segment(offset + LoadCommand::SIZE, &cmd, &header)?;
+                    let seg = self.parse_segment(offset, &cmd, &header)?;
                     segments.push(seg);
                 }
                 LC_MAIN => {
                     let ep: EntryPointCommand = unsafe {
-                        self.data.get_unchecked(offset + LoadCommand::SIZE..offset + cmd.cmdsize as usize).as_ptr().cast::<EntryPointCommand>().read_unaligned()
+                        self.data.get_unchecked(offset..offset + cmd.cmdsize as usize).as_ptr().cast::<EntryPointCommand>().read_unaligned()
                     };
                     entry_point = Some(ep.entryoff);
                 }
@@ -106,7 +108,14 @@ impl<'a> MachOParser<'a> {
                     let name = self.read_cstring(offset + link.name as usize)?;
                     dynamic_linker = Some(name);
                 }
-                LC_LOAD_DYLIB | LC_ID_DYLIB => {
+                LC_ID_DYLIB => {
+                    let lib: DylibCommand = unsafe {
+                        self.data.get_unchecked(offset..offset + LoadCommand::SIZE).as_ptr().cast::<DylibCommand>().read_unaligned()
+                    };
+                    let name = self.read_cstring(offset + lib.name as usize)?;
+                    install_name = Some(name);
+                }
+                LC_LOAD_DYLIB | LC_LOAD_WEAK_DYLIB | LC_LAZY_LOAD_DYLIB | LC_LOAD_UPWARD_DYLIB | LC_REEXPORT_DYLIB => {
                     let lib: DylibCommand = unsafe {
                         self.data.get_unchecked(offset..offset + LoadCommand::SIZE).as_ptr().cast::<DylibCommand>().read_unaligned()
                     };
@@ -124,6 +133,7 @@ impl<'a> MachOParser<'a> {
             segments,
             entry_point,
             dynamic_linker,
+            install_name,
             dylibs,
         })
     }
@@ -166,7 +176,7 @@ impl<'a> MachOParser<'a> {
                 segname: seg_name_static2,
                 addr: sect.addr,
                 size: sect.size,
-                offset: sect.offset,
+                offset: sect.offset as u64,
                 align: sect.align,
                 flags: sect.flags,
             });

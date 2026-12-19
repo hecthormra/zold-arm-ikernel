@@ -19,7 +19,7 @@ pub use exec::{ExecContext, GuestThread, GuestRegs, ThreadState};
 pub use signal::{patch_all_executable_segments, setup_sigtrap_handler};
 pub use arch::{TrampolineContext, RegContext, install_sigtrap_handler, patch_svc_to_brk, set_trampoline_ptr};
 use std::sync::Arc;
-use crate::memory::guest::{GuestMemory, create_default_guest_memory, PROT_READ, PROT_WRITE};
+use crate::memory::guest::{GuestMemory, create_bundle_guest_memory, create_default_guest_memory, PROT_READ, PROT_WRITE};
 use crate::monitor::{MetricsCollector, SharedMetrics};
 use crate::loader::Loader;
 
@@ -63,27 +63,45 @@ impl Runtime {
     }
 
     pub fn with_config(config: RuntimeConfig) -> Self {
+        Self::with_config_and_memory(config, Arc::new(create_default_guest_memory()), None)
+    }
+
+    fn with_config_and_memory(
+        config: RuntimeConfig,
+        guest_mem: Arc<GuestMemory>,
+        shared_metrics: Option<SharedMetrics>,
+    ) -> Self {
         let max_proc = config.max_guest_processes;
         let arena = SharedArena::new(config.shared_arena_size);
         let trap_dispatcher = TrapDispatcher::new(config.enable_seccomp);
         let mut metrics = MetricsCollector::new();
         metrics.set_shared_arena(config.shared_arena_size as u64, 0);
-        
-        let guest_mem = Arc::new(create_default_guest_memory());
+
         let exec_ctx = ExecContext::new(guest_mem.clone());
-        let trampoline = TrampolineContext::new();
-        
+        let mut trampoline = TrampolineContext::new();
+        // O handler de trap precisa ler a instrução em PC na memória do guest.
+        trampoline.guest_mem = Some(guest_mem.clone());
+
         Self {
             config,
             arena,
             trap_dispatcher,
             processes: Vec::with_capacity(max_proc),
             metrics,
-            shared_metrics: None,
+            shared_metrics,
             guest_mem,
             exec_ctx,
             trampoline,
         }
+    }
+
+    /// Runtime para bundles iOS: memória de 8GB (cache do dyld até ~0x217304000).
+    pub fn new_bundle() -> Self {
+        Self::with_config_and_memory(
+            RuntimeConfig::default(),
+            Arc::new(create_bundle_guest_memory()),
+            None,
+        )
     }
 
     pub fn with_shared_metrics(config: RuntimeConfig, shared: SharedMetrics) -> Self {
@@ -95,8 +113,9 @@ impl Runtime {
         
         let guest_mem = Arc::new(create_default_guest_memory());
         let exec_ctx = ExecContext::new(guest_mem.clone());
-        let trampoline = TrampolineContext::new();
-        
+        let mut trampoline = TrampolineContext::new();
+        trampoline.guest_mem = Some(guest_mem.clone());
+
         Self {
             config,
             arena,
@@ -163,23 +182,34 @@ impl Runtime {
         // 6. Definir ponteiro do trampoline para o signal handler
         set_trampoline_ptr(&mut self.trampoline as *mut TrampolineContext);
 
-        // 7. Loop principal de execução guest
+        self.run_guest_loop()
+    }
+
+    /// Loop de execução: entra no guest, dispatcha syscalls Darwin (x16) e
+    /// retorna quando o guest chama exit(2) ou retorna ao pc=0.
+    fn run_guest_loop(&mut self) -> Result<i32, String> {
         #[cfg(target_arch = "aarch64")]
         {
             loop {
-                // Entrar no guest (retorna quando há syscall)
+                // Entrar no guest (retorna quando há syscall/trap)
                 self.trampoline.enter_guest()
                     .map_err(|e| format!("Falha ao entrar no guest: {}", e))?;
-                
-                // Verificar se guest saiu (exit)
-                // Convenção: se x0 == 0 e pc == 0, guest fez exit
+
+                // Trap inválido (ex.: SIGILL em ud2): o handler registrou o
+                // motivo e não deve retomar o guest.
+                if let Some(err) = self.trampoline.trap_error.take() {
+                    return Err(err);
+                }
+
+                // Verificar se guest saiu (convenção: pc == 0)
                 if self.trampoline.guest_regs.pc == 0 {
                     // Extrair código de saída de x0
                     return Ok(self.trampoline.guest_regs.x[0] as i32);
                 }
-                
-                // Tratar syscall
-                let syscall_num = self.trampoline.guest_regs.x[8]; // x8 = syscall number (ARM64 Linux)
+
+                // ABI Darwin arm64: o número da syscall/trap está em x16.
+                // x16 > 0 = BSD, x16 < 0 = Mach trap, x16 == 0 = inválido.
+                let raw_number = self.trampoline.guest_regs.x[16] as i64;
                 let args = [
                     self.trampoline.guest_regs.x[0],
                     self.trampoline.guest_regs.x[1],
@@ -189,30 +219,132 @@ impl Runtime {
                     self.trampoline.guest_regs.x[5],
                 ];
 
-                // exit(2): terminar o guest e retornar o código de saída
-                if syscall_num == 1 {
-                    return Ok(args[0] as i32);
+                match self.dispatch_darwin_syscall(raw_number, args)? {
+                    Some(code) => return Ok(code as i32),
+                    None => {}
                 }
 
-                // Dispatch syscall
-                let result = self.exec_ctx.dispatch_syscall(syscall_num, args);
-
-                // Retornar resultado em x0
-                self.trampoline.guest_regs.x[0] = result;
-                
-                // Atualizar PC para instrução seguinte (brk #0x80 é 4 bytes)
-                self.trampoline.guest_regs.pc += 4;
-                
-                // O laco volta ao topo e chama enter_guest(): ele salva o host de novo e retoma o guest.
-                // (return_to_guest() era `-> !` e sobrescrevia o contexto do host: o proximo brk
-                // retornaria para um endereco inexistente.)
+                // O próximo enter_guest() retoma o guest no PC após o brk.
+                // LOAD_REGS_JUMP não restaura x16 do guest (ele é usado como
+                // temporário/alvo de jump); o número já foi consumido aqui.
+                // Convencionais de guest: escrever x16 antes de cada syscall.
             }
         }
-        
+
         #[cfg(not(target_arch = "aarch64"))]
         {
-            return Err("Execução guest requer host ARM64 (trampoline assembly apenas para aarch64)".into());
+            Err("Execução guest requer host ARM64 (trampoline assembly apenas para aarch64)".into())
         }
+    }
+
+    /// Dispatch de uma syscall/trap Darwin (ABI arm64) pelo valor de x16.
+    ///
+    /// - x16 > 0: syscall BSD (a dispatch_bsd trata 1..=500).
+    /// - x16 < 0: trap Mach; a magnitude é normalizada (remove 0x1000000
+    ///   quando presente, compatível com a convenção antiga).
+    /// - x16 == 0: ENOSYS.
+    ///
+    /// Atualiza x0 com o resultado (negativo = errno) e o bit CARRY (29)
+    /// do PSTATE do guest. Retorna Some(código) apenas para exit(2).
+    pub(crate) fn dispatch_darwin_syscall(
+        &mut self,
+        raw_number: i64,
+        args: [u64; 6],
+    ) -> Result<Option<u64>, String> {
+        const PSTATE_C: u64 = 1 << 29;
+
+        if raw_number == 1 {
+            // BSD exit: não retorna, o guest termina.
+            return Ok(Some(args[0]));
+        }
+
+        let result = if raw_number > 0 {
+            self.exec_ctx.dispatch_syscall(raw_number as u64, args)
+        } else if raw_number < 0 {
+            let mag = (-raw_number) as u64;
+            let mach_num = if mag >= 0x1000000 {
+                mag - 0x1000000
+            } else {
+                mag
+            };
+            self.exec_ctx.do_mach_trap(mach_num, args)
+        } else {
+            -38i64 as u64 // ENOSYS
+        };
+
+        let is_err = (result as i64) < 0;
+        let ps = &mut self.trampoline.guest_regs.pstate;
+        *ps = (*ps & !PSTATE_C) | if is_err { PSTATE_C } else { 0 };
+        self.trampoline.guest_regs.x[0] = result;
+        self.trampoline.guest_regs.pc = self.trampoline.guest_regs.pc.wrapping_add(4);
+
+        Ok(None)
+    }
+
+    /// Carrega um bundle iOS (executável + dylibs) e executa.
+    ///
+    /// `bundle_root` é a raiz do bundle: caminhos de instalação como
+    /// `/usr/lib/libSystem.B.dylib` são resolvidos sob essa raiz. `tls` monta
+    /// um TCB mínimo em x18 (ABI arm64 Darwin, TPIDRRO_EL0) para o executável.
+    pub fn load_and_run_bundle(
+        &mut self,
+        main_data: &[u8],
+        bundle_root: &std::path::Path,
+        exe_name: &str,
+    ) -> Result<i32, String> {
+        let entry = crate::loader::load_bundle(&self.guest_mem, main_data, bundle_root)
+            .map_err(|e| format!("Falha ao carregar bundle: {}", e))?;
+
+        // Inicializa o brk após todas as imagens (dylibs incluídas), antes da stack.
+        let brk_start = self.guest_mem.highest_addr().unwrap_or(entry);
+        self.guest_mem
+            .init_brk(brk_start)
+            .map_err(|e| format!("Falha ao inicializar brk: {:?}", e))?;
+
+        // Stack inicial perto do topo do espaço de 4GB.
+        const STACK_BASE: u64 = 0x2f0000000; // 0x300000000 - 0x1000000 (acima do cache)
+        const STACK_SIZE: u64 = 1024 * 1024;
+        self.guest_mem
+            .map(STACK_BASE, STACK_SIZE, PROT_READ | PROT_WRITE)
+            .map_err(|e| format!("Falha ao mapear stack: {:?}", e))?;
+        let initial =
+            setup_initial_stack(&self.guest_mem, STACK_BASE, STACK_SIZE, entry, exe_name)
+                .map_err(|e| format!("Falha ao montar a stack inicial: {}", e))?;
+
+        // TCB mínimo: x18 (TPIDRRO_EL0 no Darwin arm64) aponta para aqui.
+        // [x18+8] = 0 faz __error usar o _errno estático do libsystem_kernel.
+        const TCB_BASE: u64 = 0x100020000;
+        const TCB_SIZE: u64 = 0x100000; // 1 MB
+        const TCB_MID: u64 = 0x100080000;
+        self.guest_mem
+            .map(TCB_BASE, TCB_SIZE, PROT_READ | PROT_WRITE)
+            .map_err(|e| format!("Falha ao mapear TCB: {:?}", e))?;
+        self.guest_mem
+            .write(TCB_MID + 8, &0u64.to_le_bytes())
+            .map_err(|e| format!("Falha ao inicializar TCB: {:?}", e))?;
+
+        // Registradores guest.
+        let guest_regs = &mut self.trampoline.guest_regs;
+        guest_regs.x[0] = initial.argc;
+        guest_regs.x[1] = initial.argv;
+        guest_regs.x[2] = initial.envp;
+        guest_regs.x[18] = TCB_MID; // TCB / TLS
+        guest_regs.x[29] = 0;
+        guest_regs.x[30] = 0;
+        guest_regs.sp = initial.sp;
+        guest_regs.pc = entry;
+        guest_regs.pstate = 0;
+
+        // Patch svc #0x80 -> brk #0x80 e MRS x?, TPIDRRO_EL0 -> MOV x?, x18.
+        patch_svc_to_brk(&self.guest_mem)
+            .map_err(|e| format!("Falha ao patchar syscalls/TLS: {:?}", e))?;
+
+        install_sigtrap_handler()
+            .map_err(|e| format!("Falha ao instalar handler: {:?}", e))?;
+
+        set_trampoline_ptr(&mut self.trampoline as *mut TrampolineContext);
+
+        self.run_guest_loop()
     }
 
     pub fn spawn_guest(&mut self) -> Option<usize> {

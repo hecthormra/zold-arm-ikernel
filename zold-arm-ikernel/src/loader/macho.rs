@@ -13,12 +13,18 @@ pub const FT_DYLIB: u32 = 6;
 pub const FT_BUNDLE: u32 = 8;
 
 pub const LC_SEGMENT_64: u32 = 0x19;
-pub const LC_SYMTAB: u32 = 0x0b;
-pub const LC_DYSYMTAB: u32 = 0x0c;
-pub const LC_LOAD_DYLINKER: u32 = 0x0f;
+pub const LC_SYMTAB: u32 = 0x02;
+pub const LC_DYSYMTAB: u32 = 0x0b;
+pub const LC_LOAD_DYLINKER: u32 = 0x0e;
 pub const LC_LOAD_DYLIB: u32 = 0x0c;
 pub const LC_ID_DYLIB: u32 = 0x0d;
-pub const LC_MAIN: u32 = 0x28;
+pub const LC_DYLD_CHAINED_FIXUPS: u32 = 0x80000034;
+pub const LC_DYLD_EXPORTS_TRIE: u32 = 0x80000033;
+pub const LC_LOAD_WEAK_DYLIB: u32 = 0x80000018;
+pub const LC_LAZY_LOAD_DYLIB: u32 = 0x20000018;
+pub const LC_LOAD_UPWARD_DYLIB: u32 = 0x80000020;
+pub const LC_REEXPORT_DYLIB: u32 = 0x8000001f;
+pub const LC_MAIN: u32 = 0x80000028;
 pub const LC_DATA_IN_CODE: u32 = 0x1a;
 pub const LC_FUNCTION_STARTS: u32 = 0x26;
 
@@ -65,7 +71,7 @@ pub struct Section64 {
     pub segname: [u8; 16],
     pub addr: u64,
     pub size: u64,
-    pub offset: u64,
+    pub offset: u32,
     pub align: u32,
     pub reloff: u32,
     pub nreloc: u32,

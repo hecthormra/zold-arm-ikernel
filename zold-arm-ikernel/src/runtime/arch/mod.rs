@@ -3,6 +3,7 @@
 //! Módulo de arquitetura ARM64: trampoline host↔guest e manipulação de sinais.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use crate::memory::guest::GuestMemory;
 
 /// Tamanho do contexto de registradores (x0-x30, sp, pc, pstate)
@@ -83,6 +84,11 @@ use non_arm64_stubs::{guest_enter, guest_exit_syscall, guest_save_host_regs, gue
 pub struct TrampolineContext {
     pub host_regs: RegContext,
     pub guest_regs: RegContext,
+    /// Memória do guest, usada pelo handler de trap para validar a
+    /// instrução em `guest_regs.pc` (só `brk #0x80` é syscall).
+    pub guest_mem: Option<Arc<GuestMemory>>,
+    /// Erro de trap inválido; o runtime aborta ao vê-lo.
+    pub trap_error: Option<String>,
 }
 
 impl TrampolineContext {
@@ -90,13 +96,18 @@ impl TrampolineContext {
         Self {
             host_regs: RegContext::new(),
             guest_regs: RegContext::new(),
+            guest_mem: None,
+            trap_error: None,
         }
     }
-    
+
     /// Entra no modo guest.
-    /// Retorna quando guest executa brk #0x80 (syscall).
+    /// Retorna quando guest executa `brk #0x80` (syscall).
     /// Retorna 0 = syscall pendente, -1 = erro.
     pub fn enter_guest(&mut self) -> Result<(), String> {
+        // Limpa erro de uma tentativa anterior antes de entrar no guest.
+        self.trap_error = None;
+
         // Salvar registradores host antes de entrar
         unsafe {
             guest_save_host_regs(&mut self.host_regs);
@@ -182,7 +193,7 @@ extern "C" fn sigtrap_handler(
         // Bionic (Android): ucontext_t.uc_mcontext ja tem o layout do kernel
         // (fault_address, regs[31], sp, pc, pstate). Usar o struct tipado em
         // vez de offsets heuristicos: no bionic o offset de uc_mcontext e
-        // 0xA8 (168), que NAO esta na lista heuristica do glibc (160..200).
+        // 0xB0 (176), que NAO esta na lista heuristica do glibc (160..200).
         // Sem isso o handler nao encontra o contexto e o brk se reproga.
         let uc = ucontext as *mut libc::ucontext_t;
         let mc = (*uc).uc_mcontext;
@@ -220,6 +231,34 @@ extern "C" fn sigtrap_handler(
             // e continua na execução do host (label 2 em guest_enter)
             unsafe { restore_host_in_ucontext(ucontext, offset, &trampoline.host_regs) };
         }
+    }
+
+    // Só aceita `brk #0x80` como syscall do guest. Um SIGILL/SIGTRAP em
+    // qualquer outra instrução (ex.: ud2) não deve ser silenciosamente
+    // pulado: registra erro e o runtime aborta o guest.
+    // Atenção: a codificação real de `brk #0x80` em AArch64 é 0xd4201000
+    // (o imediato ocupa os bits 20:5; 0xd4201001 é inválida).
+    const BRK_80: u32 = 0xd4201000;
+    let pc = trampoline.guest_regs.pc;
+    let insn = trampoline
+        .guest_mem
+        .as_ref()
+        .and_then(|mem| mem.read_u32(pc).ok());
+    if insn != Some(BRK_80) {
+        let detail = match insn {
+            Some(i) => format!("0x{i:08x}"),
+            None => "ilegível/sem memória do guest".to_string(),
+        };
+        let sig = if _signo == libc::SIGILL {
+            "SIGILL"
+        } else if _signo == libc::SIGTRAP {
+            "SIGTRAP"
+        } else {
+            "sinal"
+        };
+        trampoline.trap_error = Some(format!(
+            "trap inválido ({sig}) em pc=0x{pc:x}: instrução {detail} (esperado brk #0x80 = 0x{BRK_80:08x})"
+        ));
     }
 
     IN_SIGNAL_HANDLER.store(false, Ordering::SeqCst);
@@ -385,10 +424,14 @@ pub fn install_sigtrap_handler() -> Result<(), String> {
 
 /// Patch instruções `svc #0x80` para `brk #0x80` na memória do guest
 /// svc #0x80 = 0xd4001001 (little-endian)
-/// brk #0x80 = 0xd4201001 (little-endian)
+/// brk #0x80 = 0xd4201000 (little-endian; imediato em bits 20:5)
 pub fn patch_svc_to_brk(mem: &GuestMemory) -> Result<usize, String> {
     const SVC_80: u32 = 0xd4001001;
-    const BRK_80: u32 = 0xd4201001;
+    const BRK_80: u32 = 0xd4201000;
+    // MRS Xt, TPIDRRO_EL0 (ponteiro TCB/TLS no arm64 Darwin).
+    const MRS_TPIDRRO_EL0: u32 = 0xd53bd060;
+    // MOV Xd, X18 (x18 será o TCB montado pelo runtime).
+    const MOV_X18: u32 = 0xaa1203e0;
 
     let mut count = 0;
 
@@ -400,6 +443,12 @@ pub fn patch_svc_to_brk(mem: &GuestMemory) -> Result<usize, String> {
                 Ok(insn) => {
                     if insn == SVC_80 {
                         mem.write_u32(addr, BRK_80).map_err(|e| e.to_string())?;
+                        count += 1;
+                    } else if insn & 0xffffffe0 == MRS_TPIDRRO_EL0 {
+                        // TLS: lê x18 (TCB) em vez de TPIDRRO_EL0 do host.
+                        let rd = insn & 0x1f;
+                        let patched = MOV_X18 | rd;
+                        mem.write_u32(addr, patched).map_err(|e| e.to_string())?;
                         count += 1;
                     }
                 }
@@ -428,9 +477,10 @@ mod tests {
     #[test]
     fn test_svc_brk_encoding() {
         // svc #0x80 = 0xd4001001
-        // brk #0x80 = 0xd4201001
+        // brk #0x80 = 0xd4201000 (o imediato de BRK está em bits 20:5)
         assert_eq!(0xd4001001u32, 0xd4001001);
-        assert_eq!(0xd4201001u32, 0xd4201001);
+        assert_eq!(0xd4201000u32, 0xd4201000);
+        assert_ne!(0xd4201001u32, 0xd4201000);
     }
 
     #[cfg(not(target_os = "android"))]

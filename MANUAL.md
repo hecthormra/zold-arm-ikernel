@@ -136,7 +136,7 @@ O ZOLD ARM pretende executar o **userland iOS** (não modificado) sobre Android 
 - **Marco 1 — iOS 16 real:** executar userland iOS 16 real + um app/processo concreto (não apenas guests sintéticos), em ARM64 **nativo** em dispositivo Android (host Android/Linux). O qemu-aarch64 atual é apenas harness de teste/CI; o alvo é execução nativa no dispositivo/processador futuro. O primeiro alvo é um CLI simples (`true`/`ls`) usando um bundle pronto de userland iOS 16 (dyld shared cache + libs); não app GUI nem launchd/SpringBoard ainda.
 - **Sem firmware único:** o runtime não deve depender de um IPSW/versão/kernel específico. O userland é tratado como pacote versionado (dyld shared cache, libsystem, etc.) e o núcleo deve ser agnóstico de firmware, com adaptadores por versão. Um pipeline de preparação (tipo fwprep) ainda não está implementado.
 - **iOS 26/27:** depois de iOS 16 estabilizar. Prever versão/plugins desde agora, sem construir tudo adiante.
-- **Estado real:** hoje o repositório valida apenas guests sintéticos (write/exit, MEMOK, BSDOK). Userland real (dyld/shared cache, libsystem, processos/threads, Mach) é o próximo grande marco e ainda não está implementado.
+- **Estado real:** hoje o repositório valida guests sintéticos (builtin test/hello/illegal/carry, MEMOK, BSDOK) em qemu; existe um mini-dyld experimental parcial para bundle/dylibs, mas não resolve símbolos indiretos e não executa userland real. Userland real (dyld/shared cache completo, libsystem, processos/threads, Mach) é o próximo grande marco e ainda não está implementado.
 
 ### Componentes do userland iOS necessários (objetivo)
 

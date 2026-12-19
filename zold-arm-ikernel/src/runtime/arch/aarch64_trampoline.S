@@ -118,6 +118,7 @@ host_ctx_save: .skip 8
 // x17 e a base e por isso e lido POR ULTIMO (LOAD_REGS carregava o proprio registrador-base
 // no meio da sequencia, e os ldp seguintes usavam o valor do guest como endereco -> SIGSEGV).
 // x16 e usado como temporario e alvo do salto: o x16 do guest nao e restaurado.
+// O PSTATE (NZCV, inclusive o CARRY bit 29 usado para errno Darwin) é restaurado.
 .macro LOAD_REGS_JUMP
     ldp x0, x1, [x17, #REG_X0]
     ldp x2, x3, [x17, #REG_X2]
@@ -136,6 +137,8 @@ host_ctx_save: .skip 8
     ldr x30, [x17, #REG_X30]
     ldr x16, [x17, #REG_SP]
     mov sp, x16
+    ldr x16, [x17, #REG_PSTATE]
+    msr nzcv, x16
     ldr x16, [x17, #REG_PC]
     ldr x17, [x17, #REG_X17]
     br x16

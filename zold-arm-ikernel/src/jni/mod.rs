@@ -156,14 +156,22 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeRunGuestIterat
     if let Err(_) = runtime.trampoline.enter_guest() {
         return -1;
     }
-    
-    // Verificar se guest saiu
+
+    // Trap inválido (ex.: SIGILL em ud2): o handler registrou o motivo.
+    if let Some(err) = runtime.trampoline.trap_error.take() {
+        eprintln!("trap inválido: {}", err);
+        return -1;
+    }
+
+    // Verificar se guest saiu (convenção: pc == 0)
     if runtime.trampoline.guest_regs.pc == 0 {
         return 1; // exit
     }
-    
-    // Tratar syscall
-    let syscall_num = runtime.trampoline.guest_regs.x[8];
+
+    // ABI Darwin arm64: número da syscall/trap em x16
+    // (>0 BSD, <0 Mach, 0 inválido). O helper atualiza x0, o PC e o carry
+    // do PSTATE do guest.
+    let raw_number = runtime.trampoline.guest_regs.x[16] as i64;
     let args = [
         runtime.trampoline.guest_regs.x[0],
         runtime.trampoline.guest_regs.x[1],
@@ -172,17 +180,15 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeRunGuestIterat
         runtime.trampoline.guest_regs.x[4],
         runtime.trampoline.guest_regs.x[5],
     ];
-    
-    // exit: terminar o guest (retorna 1 = exited para o Kotlin)
-    if syscall_num == 1 {
-        return 1;
-    }
 
-    let result = runtime.exec_ctx.dispatch_syscall(syscall_num, args);
-    runtime.trampoline.guest_regs.x[0] = result;
-    runtime.trampoline.guest_regs.pc += 4;
-    
-    0 // continua (Kotlin chama runGuestIteration novamente para voltar ao guest)
+    match runtime.dispatch_darwin_syscall(raw_number, args) {
+        Ok(Some(_)) => 1, // exit
+        Ok(None) => 0,    // continua
+        Err(e) => {
+            eprintln!("erro no dispatch: {}", e);
+            -1
+        }
+    }
 }
 
 /// Inicializa handlers de sinal e patch de syscalls.
