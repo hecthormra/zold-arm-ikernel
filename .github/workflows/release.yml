@@ -1,0 +1,60 @@
+name: build-apk
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Testes (host)
+        working-directory: zold-arm-ikernel
+        run: cargo test
+
+      - name: Instala cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Compila libzold_arm_ikernel.so (arm64-v8a)
+        working-directory: zold-arm-ikernel
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: |
+          cargo ndk -t arm64-v8a -P 24 \
+            -o ../zold-ios-arm/app/src/main/jniLibs build --release
+
+      - name: Gera APK debug
+        working-directory: zold-ios-arm
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Guarda o APK como artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug.apk
+          path: zold-ios-arm/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Pre-release no GitHub
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --prerelease \
+            --title "$GITHUB_REF_NAME" --generate-notes \
+            zold-ios-arm/app/build/outputs/apk/debug/app-debug.apk
