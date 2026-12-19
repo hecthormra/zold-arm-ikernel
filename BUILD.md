@@ -232,6 +232,29 @@ adb logcat | grep -i zold
 - **GPU:** Vulkan (aceleração) ou CPU (fallback lento)
 - **Android:** 11+
 
+### 5.4 Validação do guest em qemu-aarch64 (protótipo)
+
+O caminho do guest é validado em userspace ARM64 Linux com qemu-aarch64 (sem dispositivo físico). Requer binutils cross (`aarch64-linux-gnu-as`/`-objcopy`) e o alvo `aarch64-unknown-linux-gnu`:
+
+```bash
+cd zold-arm-ikernel
+
+# Guest de syscalls BSD: stack inicial/auxv, identidade, gettimeofday,
+# open flags Darwin, symlink/readlink, mkdir, pipe/dup/dup2/fcntl, ioctl.
+# Deve imprimir BSDOK e sair com 0.
+cargo run --release --example gen_guest_macho -- examples/bsd_guest.s /tmp/bsd_guest.bin
+cargo build --release --target aarch64-unknown-linux-gnu
+qemu-aarch64 -L /usr/aarch64-linux-gnu \
+  ./target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel --guest /tmp/bsd_guest.bin
+
+# Guest de syscalls de memoria (mmap/mprotect/munmap/brk) -> MEMOK, exit 0
+cargo run --release --example gen_mem_macho /tmp/mem_guest.bin
+qemu-aarch64 -L /usr/aarch64-linux-gnu \
+  ./target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel --guest /tmp/mem_guest.bin
+```
+
+O guest roda o binário ARM64 do runtime sob qemu; as syscalls Darwin são traduzidas por `Bsd::syscall` e atendidas pelo qemu/Linux. O guest de BSD aceita reexecucao (`mkdir` com `EEXIST`) e remove os arquivos/link no final. O `qemu-aarch64` precisa do sysroot cross (`-L /usr/aarch64-linux-gnu`) quando o binário do runtime é dinamico.
+
 ---
 
 ## 6. Licença
@@ -242,7 +265,7 @@ Todo o código do ZOLD ARM está sob **GPL-3.0-or-later**. Consulte o arquivo `L
 
 ---
 
-## 7. Roadmap (honesto)
+## 8. Roadmap (honesto)
 
 > Os itens marcados como "protótipo" existem como estrutura/código parcial, **não** como runtime iOS funcional. Veja `STATUS.md`.
 
@@ -250,18 +273,18 @@ Todo o código do ZOLD ARM está sob **GPL-3.0-or-later**. Consulte o arquivo `L
 |-------|--------|-----------|
 | 1 | ✅ | Inspecionar repositório e documentar arquitetura |
 | 2 | ✅ | Criar estrutura dos dois projetos |
-| 3 | 🟡 | Protótipo de estrutura do runtime ARM64 (sem executar guest) |
-| 4 | 🟡 | Parser Mach-O com validação (lê/valida; não carrega/reloca) |
-| 5 | 🟡 | Testes unitários básicos (parser/dispatcher/graphics/monitor) |
-| 6 | 🟡 | Stubs de interfaces Darwin (maioria retorna `-ENOSYS`) |
-| 7 | 🟡 | Seleção de backend gráfico (sem renderização/Metal) |
-| 8 | 🟡 | App Android de controle (UI; sem JNI/binário integrado) |
-| 9 | 🟡 | Métricas em processo (não ligadas a guest real) |
-| 10 | ⏳ | Testar no Moto G35 5G (depende de integração real) |
+| 3 | 🟡 | Protótipo do runtime ARM64: trampoline, trap `brk #0x80`/SIGTRAP e stack inicial implementados; validados em qemu para guests sintéticos (write/exit, MEMOK, BSDOK). Execução em dispositivo Android físico: pendente. |
+| 4 | 🟡 | Parser Mach-O com validação; `load_into_memory` carrega segmentos em guest memory com mmap/mprotect e copia dados. Sem resolução de símbolos, lazy binding ou dyld. |
+| 5 | ✅ | Testes unitários (58 no lib + 1 de integracao) e guests qemu (MEMOK/BSDOK). |
+| 6 | 🟡 | Stubs/parcial de interfaces Darwin: superficie escalar/fd nova implementada e validada em qemu; syscalls não listadas retornam `-ENOSYS`. Sem threads/processos. |
+| 7 | ✅ | Seleção de backend gráfico (sem renderizacao/Metal). |
+| 8 | 🟡 | App Android de controle: JNI ligado e .so/APK debug compilam; validacao em dispositivo fisico pendente. |
+| 9 | ✅ | Metricas em processo ligadas ao runtime. |
+| 10 | ⏳ | Testar no Moto G35 5G (depende de integracao real/dispositivo). |
 
 ---
 
-## 8. Suporte
+## 9. Suporte
 
 - Repositório: https://github.com/hecthormra/zold-arm-ikernel
 - Licença: GPL-3.0-or-later
