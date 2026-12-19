@@ -98,20 +98,41 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeSetupGuest(
     
     use crate::memory::guest::{PROT_READ, PROT_WRITE};
     
-    // Mapear stack
-    if let Err(_) = runtime.guest_mem.map(stack_base as u64, stack_size as u64, PROT_READ | PROT_WRITE) {
+    // Stack padrão (o Kotlin passa os mesmos valores; defaults para
+    // chamadas diretas/nativas sem argumentos úteis).
+    let stack_base = if stack_base > 0 { stack_base as u64 } else { 0x1FFF00000 };
+    let stack_size = if stack_size > 0 { stack_size as u64 } else { 1024 * 1024 };
+
+    // Mapear stack e montar argc/argv/envp/auxv (layout ABI Darwin/arm64).
+    if runtime
+        .guest_mem
+        .map(stack_base, stack_size, PROT_READ | PROT_WRITE)
+        .is_err()
+    {
         return -1;
     }
-    let stack_top = (stack_base + stack_size) as u64;
-    
+    let initial = match crate::runtime::setup_initial_stack(
+        &runtime.guest_mem,
+        stack_base,
+        stack_size,
+        entry as u64,
+        "zold-arm-ikernel",
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Falha ao montar a stack inicial: {e}");
+            return -1;
+        }
+    };
+
     // Configurar registradores guest no trampoline
     let guest_regs = &mut runtime.trampoline.guest_regs;
-    guest_regs.x[0] = 0;   // argc
-    guest_regs.x[1] = 0;   // argv
-    guest_regs.x[2] = 0;   // envp
-    guest_regs.x[29] = 0;  // FP
-    guest_regs.x[30] = 0;  // LR
-    guest_regs.sp = stack_top;
+    guest_regs.x[0] = initial.argc; // argc
+    guest_regs.x[1] = initial.argv; // argv
+    guest_regs.x[2] = initial.envp; // envp
+    guest_regs.x[29] = 0; // FP
+    guest_regs.x[30] = 0; // LR
+    guest_regs.sp = initial.sp;
     guest_regs.pc = entry as u64;
     guest_regs.pstate = 0;
     

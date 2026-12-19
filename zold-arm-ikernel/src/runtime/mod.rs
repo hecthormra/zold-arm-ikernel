@@ -9,8 +9,10 @@ pub mod shm;
 pub mod exec;
 pub mod signal;
 pub mod arch;
+mod initial_stack;
 
 pub use trap::TrapDispatcher;
+pub use initial_stack::setup_initial_stack;
 pub use process::GuestProcess;
 pub use shm::SharedArena;
 pub use exec::{ExecContext, GuestThread, GuestRegs, ThreadState};
@@ -123,22 +125,30 @@ impl Runtime {
             .map_err(|e| format!("Falha ao inicializar brk: {:?}", e))?;
 
         // 2. Configurar stack inicial (dentro do espaço do guest: 0x100000000 - 0x200000000)
-        // Stack cresce para baixo, então colocamos perto do topo do espaço de 4GB
-        // Guest memory: base=0x100000000, size=0x100000000, max=0x200000000
-        let stack_base = 0x1fff00000u64; // 0x200000000 - 0x1000000 = 4GB - 16MB
-        let stack_size = 1024 * 1024; // 1MB
-        self.guest_mem.map(stack_base, stack_size, PROT_READ | PROT_WRITE)
+        // Stack cresce para baixo, então colocamos perto do topo do espaço de 4GB.
+        // O conteúdo (argc/argv/envp/auxv) é montado em initial_stack.rs.
+        const STACK_BASE: u64 = 0x1fff00000; // 0x200000000 - 0x1000000 (1MB)
+        const STACK_SIZE: u64 = 1024 * 1024; // 1MB
+        self.guest_mem
+            .map(STACK_BASE, STACK_SIZE, PROT_READ | PROT_WRITE)
             .map_err(|e| format!("Falha ao mapear stack: {:?}", e))?;
-        let stack_top = stack_base + stack_size;
+        let initial = setup_initial_stack(
+            &self.guest_mem,
+            STACK_BASE,
+            STACK_SIZE,
+            entry,
+            "zold-arm-ikernel",
+        )
+        .map_err(|e| format!("Falha ao montar a stack inicial: {}", e))?;
 
         // 3. Configurar registradores guest no trampoline
         let guest_regs = &mut self.trampoline.guest_regs;
-        guest_regs.x[0] = 0;   // argc
-        guest_regs.x[1] = 0;   // argv
-        guest_regs.x[2] = 0;   // envp
-        guest_regs.x[29] = 0;  // FP
-        guest_regs.x[30] = 0;  // LR
-        guest_regs.sp = stack_top;
+        guest_regs.x[0] = initial.argc; // argc
+        guest_regs.x[1] = initial.argv; // argv
+        guest_regs.x[2] = initial.envp; // envp
+        guest_regs.x[29] = 0; // FP
+        guest_regs.x[30] = 0; // LR
+        guest_regs.sp = initial.sp;
         guest_regs.pc = entry;
         guest_regs.pstate = 0;
         

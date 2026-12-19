@@ -333,15 +333,40 @@ unsafe fn try_extract_at(uc: *mut libc::c_void, mcontext_offset: usize) -> Optio
     Some(ctx)
 }
 
+/// Stack alternativo para o handler de trap.
+///
+/// O trampoline carrega o `sp` do guest antes de saltar para o código guest
+/// nativamente. Quando o guest executa `brk #0x80`, o kernel entrega o
+/// SIGTRAP na pilha ATUAL — que é a pilha do guest. Sem uma stack
+/// alternativa, o frame de sinal e as variáveis locais do handler ficam na
+/// pilha do guest abaixo de `sp`, sobrescrevendo dados do próprio guest
+/// (bug crítico: qualquer buffer de stack em uso sobrevivente a syscalls é
+/// corrompido). Com `sigaltstack` + `SA_ONSTACK`, o frame/handler rodam na
+/// stack alternativa de host e a pilha do guest fica intacta.
+const ALTSTACK_SIZE: usize = 64 * 1024;
+static mut ALTSTACK: [u8; ALTSTACK_SIZE] = [0u8; ALTSTACK_SIZE];
+
 /// Instala handler de trap para SIGTRAP e SIGILL.
 /// O `brk #0x80` usado como ponto de syscall pode gerar SIGTRAP ou SIGILL
 /// dependendo do kernel/qemu, então instalamos o mesmo handler nos dois.
 pub fn install_sigtrap_handler() -> Result<(), String> {
     unsafe {
+        // Stack alternativa para o handler (ver comentário acima).
+        let ss = libc::stack_t {
+            ss_sp: std::ptr::addr_of_mut!(ALTSTACK) as *mut libc::c_void,
+            ss_size: ALTSTACK_SIZE,
+            ss_flags: 0,
+        };
+        if libc::sigaltstack(&ss, std::ptr::null_mut()) != 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(format!("Falha ao instalar sigaltstack: {err}"));
+        }
+
         let mut sa: libc::sigaction = std::mem::zeroed();
         sa.sa_sigaction = sigtrap_handler as usize;
-        // Sem SA_ONSTACK: sem stack alternativa configurada, causaria crash no Android
-        sa.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART;
+        // SA_ONSTACK: o handler roda na stack alternativa, preservando a
+        // pilha do guest (ver ALTSTACK).
+        sa.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART | libc::SA_ONSTACK;
         libc::sigemptyset(&mut sa.sa_mask);
 
         let mut any_err: Option<String> = None;
