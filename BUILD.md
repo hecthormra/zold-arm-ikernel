@@ -243,7 +243,7 @@ cd zold-arm-ikernel
 # open flags Darwin, symlink/readlink, mkdir, pipe/dup/dup2/fcntl, ioctl.
 # Deve imprimir BSDOK e sair com 0.
 cargo run --release --example gen_guest_macho -- examples/bsd_guest.s /tmp/bsd_guest.bin
-cargo build --release --target aarch64-unknown-linux-gnu
+RUSTFLAGS="-C linker=aarch64-linux-gnu-gcc" cargo build --release --target aarch64-unknown-linux-gnu
 qemu-aarch64 -L /usr/aarch64-linux-gnu \
   ./target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel --guest /tmp/bsd_guest.bin
 
@@ -253,7 +253,7 @@ qemu-aarch64 -L /usr/aarch64-linux-gnu \
   ./target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel --guest /tmp/mem_guest.bin
 ```
 
-O guest roda o binário ARM64 do runtime sob qemu; as syscalls Darwin são traduzidas por `Bsd::syscall` e atendidas pelo qemu/Linux. O guest de BSD aceita reexecucao (`mkdir` com `EEXIST`) e remove os arquivos/link no final. O `qemu-aarch64` precisa do sysroot cross (`-L /usr/aarch64-linux-gnu`) quando o binário do runtime é dinamico.
+O guest roda o binário ARM64 do runtime sob qemu; as syscalls Darwin são traduzidas por `Bsd::syscall` e atendidas pelo qemu/Linux. O guest de BSD aceita reexecucao (`mkdir` com `EEXIST`) e remove os arquivos/link no final. O `qemu-aarch64` precisa do sysroot cross (`-L /usr/aarch64-linux-gnu`) quando o binário do runtime é dinamico. O build do alvo `aarch64-unknown-linux-gnu` precisa do linker cruzado `aarch64-linux-gnu-gcc` (o build script injeta flags específicas de AArch64, como `--fix-cortex-a53-843419`), por isso o comando usa `RUSTFLAGS=-C linker=aarch64-linux-gnu-gcc`; um `.cargo/config.toml` local pode configurar esse linker para omitir a variável.
 
 ---
 
