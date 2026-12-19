@@ -11,6 +11,13 @@ use crate::runtime::Runtime;
 use crate::loader::Loader;
 use crate::memory::guest::create_default_guest_memory;
 
+/// Último erro de carga/execução, lido pelo Kotlin via nativeGetLastError.
+static LAST_ERROR: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+
+fn set_last_error(msg: String) {
+    *LAST_ERROR.lock() = msg;
+}
+
 /// Handle opaco para o Runtime (ponteiro como jlong)
 type RuntimeHandle = jlong;
 
@@ -59,26 +66,47 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeLoadMachO(
     // Converter JByteArray para Vec<u8>
     let data = match env.convert_byte_array(macho_data) {
         Ok(d) => d,
-        Err(_) => return 0,
+        Err(e) => {
+            set_last_error(format!("convert_byte_array: {:?}", e));
+            return 0;
+        }
     };
-    
+
     match Loader::load_into_memory(&data, &runtime.guest_mem) {
         Ok(entry) => {
             // Patch svc #0x80 -> brk #0x80 no código carregado.
             // O initRuntime pode ter rodado ANTES do load (não havia código
             // para patchar), então patcha novamente aqui para garantir.
-            if crate::runtime::arch::patch_svc_to_brk(&runtime.guest_mem).is_err() {
+            if let Err(e) = crate::runtime::arch::patch_svc_to_brk(&runtime.guest_mem) {
+                set_last_error(format!("patch_svc_to_brk: {:?}", e));
                 return 0;
             }
             // Inicializa o brk após o load (antes do setup da stack no nativeSetupGuest).
             let brk_start = runtime.guest_mem.highest_addr().unwrap_or(entry as u64);
-            if runtime.guest_mem.init_brk(brk_start).is_err() {
+            if let Err(e) = runtime.guest_mem.init_brk(brk_start) {
+                set_last_error(format!("init_brk(0x{:x}): {:?}", brk_start, e));
                 return 0;
             }
             entry as jlong
         }
-        Err(_) => 0,
+        Err(e) => {
+            set_last_error(format!("load_into_memory ({} bytes): {:?}", data.len(), e));
+            0
+        }
     }
+}
+
+/// Retorna a descrição do último erro registrado pelo lado nativo.
+///
+/// # Safety
+/// Chamado via JNI.
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeGetLastError(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let msg = LAST_ERROR.lock().clone();
+    env.new_string(msg).unwrap().into_raw()
 }
 
 /// Configura stack e registradores iniciais para execução.

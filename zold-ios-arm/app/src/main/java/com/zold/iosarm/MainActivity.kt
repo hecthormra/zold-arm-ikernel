@@ -72,11 +72,8 @@ class MainActivity : AppCompatActivity() {
         }
         startService(intent)
 
-        // O runtime roda em thread de background e reporta no logcat (IkernelService).
-        logAdapter.addLog("ikernel carregado (modo protótipo)")
-        logAdapter.addLog("Memória guest: 4 GB via mmap real no processo")
-        logAdapter.addLog("Trap dispatcher ativo (brk #0x80 → SIGILL/SIGTRAP)")
-        logAdapter.addLog("Executando em thread de background (detalhes no logcat)")
+        // O resultado real chega do IkernelService pelo listener (onResume).
+        logAdapter.addLog("Runtime iniciado em background; aguardando resultado…")
 
         runtimeStatus.text = getString(R.string.runtime_running)
         runtimeStatus.setTextColor(resources.getColor(R.color.colorSuccess, theme))
@@ -101,6 +98,26 @@ class MainActivity : AppCompatActivity() {
         stopRuntime()
         logAdapter.addLog("Reiniciando runtime…")
         startRuntime()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        IkernelService.listener = { msg, running ->
+            runOnUiThread {
+                logAdapter.addLog(msg)
+                if (!running) {
+                    isRuntimeRunning = false
+                    updateUiState()
+                    runtimeStatus.text = getString(R.string.runtime_stopped)
+                    runtimeStatus.setTextColor(resources.getColor(R.color.colorTextPrimary, theme))
+                }
+            }
+        }
+    }
+
+    override fun onPause() {
+        IkernelService.listener = null
+        super.onPause()
     }
 
     private fun updateUiState() {

@@ -57,6 +57,11 @@ class IkernelNative {
     @Suppress("UNUSED_PARAMETER")
     external fun nativeGetLog(handle: Long): String
 
+    external fun nativeGetLastError(): String
+
+    /** Último erro registrado pelo lado nativo (vazio se nenhum). */
+    fun lastError(): String = nativeGetLastError()
+
     /**
      * Cria o runtime nativo.
      */

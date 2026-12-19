@@ -23,6 +23,13 @@ class IkernelService : Service() {
         // tempo demais e o loop nativo não pode ser interrompido daqui.
         private const val MAX_ITERATIONS = 20_000_000L
         private const val MAX_EXECUTION_MS = 120_000L
+
+        /** Ouvinte da UI: (mensagem, runtimeAindaAtivo). Chamado da thread do guest. */
+        @Volatile var listener: ((String, Boolean) -> Unit)? = null
+    }
+
+    private fun report(msg: String, running: Boolean = true) {
+        listener?.invoke(msg, running)
     }
 
     private var isRunning = false
@@ -52,6 +59,7 @@ class IkernelService : Service() {
 
         if (!native.createRuntime()) {
             Log.e(TAG, "Falha ao criar runtime nativo")
+            report("ERRO: falha ao criar runtime nativo", false)
             isRunning = false
             return
         }
@@ -68,21 +76,26 @@ class IkernelService : Service() {
                     loadMachoFromAssets("mem_guest.bin")
                 } catch (e: Throwable) {
                     Log.e(TAG, "mem_guest.bin não encontrado; sem fallback", e)
+                    report("ERRO: mem_guest.bin não encontrado nos assets")
                     return@Thread
                 }
                 Log.i(TAG, "Mach-O carregado: ${machoData.size} bytes")
 
                 val entry = native.loadMachO(machoData)
                 if (entry == 0L) {
-                    Log.e(TAG, "Falha ao carregar Mach-O na memória do guest")
+                    val why = native.lastError()
+                    Log.e(TAG, "Falha ao carregar Mach-O na memória do guest: $why")
+                    report("ERRO ao carregar Mach-O: $why")
                     return@Thread
                 }
                 Log.i(TAG, "Entry point: 0x${entry.toString(16)}")
+                report("Mach-O carregado, entry 0x${entry.toString(16)}")
 
                 // Inicializar runtime (patch svc->brk no código carregado + handler de sinal)
                 val initResult = native.initRuntime()
                 if (initResult != 0) {
                     Log.e(TAG, "Falha ao inicializar runtime: $initResult")
+                    report("ERRO ao inicializar runtime: $initResult")
                     return@Thread
                 }
                 Log.i(TAG, "Runtime inicializado (sinais e patch ok)")
@@ -91,21 +104,28 @@ class IkernelService : Service() {
                 val setupResult = native.setupGuest(entry, STACK_BASE, STACK_SIZE)
                 if (setupResult != 0) {
                     Log.e(TAG, "Falha ao configurar guest: $setupResult")
+                    report("ERRO ao configurar guest: $setupResult")
                     return@Thread
                 }
                 Log.i(TAG, "Guest configurado (stack: 0x${STACK_BASE.toString(16)}, pc: 0x${entry.toString(16)})")
 
                 Log.i(TAG, "Iniciando execução do guest...")
+                report("Executando guest…")
                 val exitResult = runGuestLoop()
                 Log.i(TAG, "Execução do guest finalizada: resultado=$exitResult")
-                Log.i(TAG, "Métricas: ${native.getLog()}")
+                val metrics = native.getLog()
+                Log.i(TAG, "Métricas: $metrics")
+                report(if (exitResult == 0) "Guest saiu normalmente ($metrics)"
+                       else "Guest terminou com resultado $exitResult ($metrics)")
             } catch (e: Exception) {
                 Log.e(TAG, "Falha ao executar Mach-O: ${e.message}", e)
+                report("ERRO: ${e.message}")
             } finally {
                 native.destroyRuntime()
                 isRunning = false
                 guestThread = null
                 Log.i(TAG, "Runtime destruído")
+                report("Runtime encerrado", false)
             }
         }, "zold-guest")
         guestThread = thread
