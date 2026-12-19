@@ -241,8 +241,17 @@ fn main() {
 
     // Bundle iOS: executável + dylibs (dyld_shared_cache extraído).
     if let Some(root) = bundle_root {
-        let main = main_path
-            .unwrap_or_else(|| root.join("bin/ps").to_string_lossy().to_string());
+        let main = match main_path {
+            Some(p) => {
+                let path = std::path::Path::new(&p);
+                if path.is_absolute() {
+                    p
+                } else {
+                    root.join(path).to_string_lossy().to_string()
+                }
+            }
+            None => root.join("bin/ps").to_string_lossy().to_string(),
+        };
         let main_data = match std::fs::read(&main) {
             Ok(d) => d,
             Err(e) => {

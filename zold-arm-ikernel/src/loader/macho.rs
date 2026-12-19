@@ -15,6 +15,15 @@ pub const FT_BUNDLE: u32 = 8;
 pub const LC_SEGMENT_64: u32 = 0x19;
 pub const LC_SYMTAB: u32 = 0x02;
 pub const LC_DYSYMTAB: u32 = 0x0b;
+
+// Máscaras/tipos de n_type (mach-o/nlist.h).
+pub const N_EXT: u8 = 0x01;        // símbolo externo (visível fora do arquivo)
+pub const N_TYPE_MASK: u8 = 0x0e;  // máscara do tipo de definição
+pub const N_UNDF: u8 = 0x00;       // não definido
+pub const N_ABS: u8 = 0x02;        // absoluto
+pub const N_SECT: u8 = 0x0e;       // definido em uma seção
+pub const N_INDR: u8 = 0x0a;       // indireto: alias para outro símbolo
+pub const NO_SECT: u8 = 0;
 pub const LC_LOAD_DYLINKER: u32 = 0x0e;
 pub const LC_LOAD_DYLIB: u32 = 0x0c;
 pub const LC_ID_DYLIB: u32 = 0x0d;

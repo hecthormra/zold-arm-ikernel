@@ -12,7 +12,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use crate::loader::macho::{LC_DYLD_CHAINED_FIXUPS, LC_SYMTAB, Nlist64, SymtabCommand};
+use crate::loader::macho::{
+    LC_DYLD_CHAINED_FIXUPS, LC_SYMTAB, N_ABS, N_EXT, N_INDR, N_SECT, N_TYPE_MASK, Nlist64,
+    SymtabCommand,
+};
 use crate::loader::parser::{parse_macho, ParsedMachO};
 use crate::memory::guest::{GuestMemory, PROT_EXEC, PROT_READ, PROT_WRITE};
 
@@ -152,12 +155,36 @@ fn map_image(mem: &GuestMemory, data: &[u8], parsed: &ParsedMachO) -> Result<(),
     Ok(())
 }
 
+/// Descrição resumida de uma entrada da tabela de símbolos, coletada numa
+/// primeira passagem para que símbolos `N_INDR` (indiretos/alias) possam ser
+/// resolvidos contra o símbolo alvo numa segunda passagem.
+struct SymInfo {
+    name: String,
+    n_type: u8, // tipo mascarado (N_TYPE_MASK)
+    n_value: u64,
+    external: bool,
+    /// Para `N_INDR`, `n_value` é o offset na string table do nome do símbolo
+    /// alvo; guardamos o nome já resolvido aqui.
+    indr_target: Option<String>,
+}
+
 /// Extrai símbolos externos definidos da tabela de símbolos (LC_SYMTAB).
 /// Para dylibs do cache, `st_value` é absoluto (endereço de cache).
+///
+/// Símbolos `N_INDR` (tipo `0x0a | N_EXT`) são aliases: `n_value` é o índice
+/// na string table do nome do símbolo alvo (não um endereço). Eles são
+/// resolvidos numa segunda passagem, de modo que um import que só exista como
+/// indireto (re-export) seja encontrado.
 fn parse_symbols(data: &[u8]) -> HashMap<String, u64> {
     let mut out = HashMap::new();
+    let mut syms: Vec<SymInfo> = Vec::new();
     let _ = with_load_commands(data, |cmd, _size, payload| {
         if cmd != LC_SYMTAB {
+            return Ok(());
+        }
+        // `payload` é o load command completo, com cmd/cmdsize no início;
+        // SymtabCommand também começa com cmd/cmdsize, então lê-se do offset 0.
+        if payload.len() < size_of::<SymtabCommand>() {
             return Ok(());
         }
         let symtab: SymtabCommand =
@@ -177,22 +204,86 @@ fn parse_symbols(data: &[u8]) -> HashMap<String, u64> {
             // SAFETY: acesso alinhado por leitura unaligned dentro do slice.
             let sym: Nlist64 =
                 unsafe { (data[off..].as_ptr() as *const Nlist64).read_unaligned() };
-            let external = sym.n_type & 0x01 != 0;
-            let defined_type = sym.n_type & 0x0e != 0;
-            // N_UNDF == 0; símbolos definidos em seção (n_sect != 0) ou ABS.
-            let defined = defined_type && (sym.n_sect != 0 || (sym.n_type & 0x0e) == 0x1f);
-            if external && defined && sym.n_value != 0 {
-                let name_off = match stroff.checked_add(sym.n_strx as usize) {
-                    Some(v) => v,
-                    None => continue,
-                };
-                if let Ok(name) = read_cstring(data, name_off) {
-                    out.entry(name).or_insert(sym.n_value);
-                }
+            // Entradas de debug (N_STAB) não definem símbolos exportados.
+            if sym.n_type & 0xe0 != 0 {
+                continue;
             }
+            let external = sym.n_type & N_EXT != 0;
+            let name = stroff
+                .checked_add(sym.n_strx as usize)
+                .and_then(|v| read_cstring(data, v).ok())
+                .unwrap_or_default();
+            let n_type = sym.n_type & N_TYPE_MASK;
+            // N_SECT ou N_ABS => definido com endereço. N_UNDF/N_PBUD/N_INDR não.
+            let defined = (n_type == N_SECT || n_type == N_ABS) && sym.n_value != 0;
+            if external && defined && !name.is_empty() {
+                out.entry(name.clone()).or_insert(sym.n_value);
+            }
+            let indr_target = if n_type == N_INDR {
+                stroff
+                    .checked_add(sym.n_value as usize)
+                    .and_then(|v| read_cstring(data, v).ok())
+                    .filter(|s| !s.is_empty())
+            } else {
+                None
+            };
+            syms.push(SymInfo {
+                name,
+                n_type,
+                n_value: sym.n_value,
+                external,
+                indr_target,
+            });
         }
         Ok(())
     });
+    // Segunda passagem: resolve aliases N_INDR externos seguindo o nome alvo
+    // (que pode ser outro N_INDR) até um símbolo definido.
+    for s in &syms {
+        if !s.external || s.n_type != N_INDR {
+            continue;
+        }
+        let Some(target) = &s.indr_target else {
+            continue;
+        };
+        let mut cur = target.clone();
+        let mut visited: HashSet<String> = HashSet::new();
+        let mut resolved = None;
+        while visited.insert(cur.clone()) {
+            if let Some(addr) = out.get(&cur) {
+                resolved = Some(*addr);
+                break;
+            }
+            // O alvo pode ser local (não externo) e por isso não estar em `out`.
+            if let Some(t) = syms.iter().find(|t| {
+                t.name == cur
+                    && (t.n_type == N_SECT || t.n_type == N_ABS)
+                    && t.n_value != 0
+            }) {
+                resolved = Some(t.n_value);
+                break;
+            }
+            // Cadeia de indireções: segue o próximo alias.
+            if let Some(t) = syms
+                .iter()
+                .find(|t| t.name == cur && t.n_type == N_INDR)
+            {
+                match &t.indr_target {
+                    Some(next) => {
+                        cur = next.clone();
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+            break;
+        }
+        if let Some(addr) = resolved {
+            if !s.name.is_empty() {
+                out.entry(s.name.clone()).or_insert(addr);
+            }
+        }
+    }
     out
 }
 
@@ -536,5 +627,88 @@ impl<'a> BundleLoader<'a> {
             self.load(&dep_data, false)?;
         }
         Ok(idx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loader::macho::{
+        CPU_TYPE_ARM64, FT_EXECUTE, MachHeader64, MH_MAGIC_64_LE, Nlist64, SymtabCommand,
+    };
+    /// Constrói um Mach-O mínimo com LC_SYMTAB padrão (24 bytes) contendo:
+    ///  - `_memcpy` definido (N_SECT|N_EXT) em 0x180000000
+    ///  - `_strcpy` indireto (N_INDR|N_EXT); n_value aponta na string table
+    ///    para o nome do alvo (`_memcpy`)
+    ///
+    /// Espera-se que ambos resolvam para 0x180000000.
+    fn build_macho_with_symtab() -> Vec<u8> {
+        let mut buf = Vec::new();
+        let st_size = std::mem::size_of::<SymtabCommand>();
+        const NL_SIZE: usize = std::mem::size_of::<Nlist64>();
+
+        let header = MachHeader64 {
+            magic: MH_MAGIC_64_LE,
+            cputype: CPU_TYPE_ARM64,
+            cpusubtype: 0,
+            filetype: FT_EXECUTE,
+            ncmds: 1,
+            sizeofcmds: st_size as u32,
+            flags: 0,
+            reserved: 0,
+        };
+        buf.extend_from_slice(unsafe {
+            std::slice::from_raw_parts(&header as *const MachHeader64 as *const u8, MachHeader64::SIZE)
+        });
+
+        // String table começa com NUL: offset 0 = "", 1 = "_memcpy", 9 = "_strcpy".
+        let strtab = b"\0_memcpy\0_strcpy\0";
+        // Layout: header[0..32] | symtab cmd[32..56] | symbols[56..104] | strtab[104..121]
+        let symoff = 32 + st_size; // 56
+        let stroff = symoff + (3 * NL_SIZE); // 56+48 = 104
+
+        let symtab = SymtabCommand {
+            cmd: LC_SYMTAB,
+            cmdsize: st_size as u32,
+            symoff: symoff as u32,
+            nsyms: 3,
+            stroff: stroff as u32,
+            strsize: strtab.len() as u32,
+        };
+        buf.extend_from_slice(unsafe {
+            std::slice::from_raw_parts(&symtab as *const SymtabCommand as *const u8, st_size)
+        });
+
+        // nlist64: n_strx, n_type, n_sect, n_desc, n_value (16 bytes, packed)
+        let nlist = |strx: u32, n_type: u8, n_sect: u8, n_desc: u16, n_value: u64| {
+            let mut b = [0u8; NL_SIZE];
+            b[0..4].copy_from_slice(&strx.to_le_bytes());
+            b[4] = n_type;
+            b[5] = n_sect;
+            b[6..8].copy_from_slice(&n_desc.to_le_bytes());
+            b[8..16].copy_from_slice(&n_value.to_le_bytes());
+            b
+        };
+        // idx 0: local, não externo -> ignorado
+        buf.extend_from_slice(&nlist(0, 0, 0, 0, 0));
+        // idx 1: _memcpy definido (nome no offset 1 da string table)
+        buf.extend_from_slice(&nlist(1, N_SECT | N_EXT, 1, 0, 0x1800_0000));
+        // idx 2: _strcpy (nome em +9), alias N_INDR -> "_memcpy" (offset 1)
+        buf.extend_from_slice(&nlist(9, N_INDR | N_EXT, 0, 0, 1));
+
+        buf.extend_from_slice(strtab);
+        buf
+    }
+
+    #[test]
+    fn test_parse_symbols_resolves_nindr_alias() {
+        let data = build_macho_with_symtab();
+        let symbols = parse_symbols(&data);
+
+        assert_eq!(symbols.get("_memcpy"), Some(&0x1800_0000));
+        // _strcpy é N_INDR alias para _memcpy: deve resolver ao mesmo endereço.
+        assert_eq!(symbols.get("_strcpy"), Some(&0x1800_0000));
+        // Símbolo local/índice 0 não deve aparecer.
+        assert!(!symbols.contains_key(""));
     }
 }
