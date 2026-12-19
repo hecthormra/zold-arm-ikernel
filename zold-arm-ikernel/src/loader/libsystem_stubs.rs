@@ -235,6 +235,61 @@ pub fn stub_bytes() -> Vec<(String, Vec<u8>)> {
                 0x00, 0x00, 0x80, 0xd2, 0xc0, 0x03, 0x5f, 0xd6,
             ],
         ),
+        // _mach_task_self_: retorna um port tarefa (valor fixo 1)   (8 bytes)
+        (
+            "_mach_task_self_".to_string(),
+            vec![0x20, 0x00, 0x80, 0xd2, 0xc0, 0x03, 0x5f, 0xd6],
+        ),
+        // _mach_port_deallocate: no-op, retorna KERN_SUCCESS (0)   (8 bytes)
+        (
+            "_mach_port_deallocate".to_string(),
+            vec![0x00, 0x00, 0x80, 0xd2, 0xc0, 0x03, 0x5f, 0xd6],
+        ),
+        // _mach_vm_region: stub, retorna KERN_SUCCESS (0)   (8 bytes)
+        (
+            "_mach_vm_region".to_string(),
+            vec![0x00, 0x00, 0x80, 0xd2, 0xc0, 0x03, 0x5f, 0xd6],
+        ),
+        // _sysctl: syscall BSD 192 (__sysctl)   (12 bytes)
+        (
+            "_sysctl".to_string(),
+            vec![0x10, 0x18, 0x80, 0xd2, 0x00, 0x10, 0x20, 0xd4, 0xc0, 0x03, 0x5f, 0xd6],
+        ),
+        // _kpersona_pidinfo: stub, retorna -1 (erro)   (8 bytes)
+        (
+            "_kpersona_pidinfo".to_string(),
+            vec![0x00, 0x00, 0x80, 0x92, 0xc0, 0x03, 0x5f, 0xd6],
+        ),
+        // task_info: stub, retorna KERN_SUCCESS (0)   (8 bytes)
+        (
+            "task_info".to_string(),
+            vec![0x00, 0x00, 0x80, 0xd2, 0xc0, 0x03, 0x5f, 0xd6],
+        ),
+        // task_threads: stub, retorna KERN_SUCCESS (0)   (8 bytes)
+        (
+            "task_threads".to_string(),
+            vec![0x00, 0x00, 0x80, 0xd2, 0xc0, 0x03, 0x5f, 0xd6],
+        ),
+        // thread_info: stub, retorna KERN_SUCCESS (0)   (8 bytes)
+        (
+            "thread_info".to_string(),
+            vec![0x00, 0x00, 0x80, 0xd2, 0xc0, 0x03, 0x5f, 0xd6],
+        ),
+        // _proc_pidinfo: stub, retorna -1 (erro)   (8 bytes)
+        (
+            "_proc_pidinfo".to_string(),
+            vec![0x00, 0x00, 0x80, 0x92, 0xc0, 0x03, 0x5f, 0xd6],
+        ),
+        // _task_read_for_pid: stub, retorna -1 (erro)   (8 bytes)
+        (
+            "_task_read_for_pid".to_string(),
+            vec![0x00, 0x00, 0x80, 0x92, 0xc0, 0x03, 0x5f, 0xd6],
+        ),
+        // _vm_deallocate: stub, retorna KERN_SUCCESS (0)   (8 bytes)
+        (
+            "_vm_deallocate".to_string(),
+            vec![0x00, 0x00, 0x80, 0xd2, 0xc0, 0x03, 0x5f, 0xd6],
+        ),
     ]
 }
 
@@ -261,6 +316,9 @@ pub fn stub_addresses() -> Vec<(String, u64)> {
         ("_puts", "_puts"),
         ("_putc", "_putchar"),
         ("_putchar", "_putchar"),
+        ("_task_info", "task_info"),
+        ("_task_threads", "task_threads"),
+        ("_thread_info", "thread_info"),
     ];
     for (alias, target) in map {
         if let Some(&taddr) = out.iter().find(|(n, _)| n == target).map(|(_, a)| a) {
