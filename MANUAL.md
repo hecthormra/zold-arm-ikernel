@@ -131,6 +131,13 @@ Próximos marcos reais (necessários para algo executável):
 
 O ZOLD ARM pretende executar o **userland iOS** (não modificado) sobre Android ARM64. O userland **não é incluído** no repositório e deve ser obtido legalmente pelo usuário (extraído do próprio dispositivo iOS ou de firmware oficial da Apple).
 
+### Target de fases (decisão do projeto)
+
+- **Marco 1 — iOS 16 real:** executar userland iOS 16 real + um app/processo concreto (não apenas guests sintéticos), em ARM64 **nativo** em dispositivo Android (host Android/Linux). O qemu-aarch64 atual é apenas harness de teste/CI; o alvo é execução nativa no dispositivo/processador futuro.
+- **Sem firmware único:** o runtime não deve depender de um IPSW/versão/kernel específico. O userland é tratado como pacote versionado (dyld shared cache, libsystem, etc.) e o núcleo deve ser agnóstico de firmware, com adaptadores por versão. Um pipeline de preparação (tipo fwprep) ainda não está implementado.
+- **iOS 26/27:** depois de iOS 16 estabilizar. Prever versão/plugins desde agora, sem construir tudo adiante.
+- **Estado real:** hoje o repositório valida apenas guests sintéticos (write/exit, MEMOK, BSDOK). Userland real (dyld/shared cache, libsystem, processos/threads, Mach) é o próximo grande marco e ainda não está implementado.
+
 ### Componentes do userland iOS necessários (objetivo)
 
 - **launchd** — init do iOS (PID 1)
@@ -140,9 +147,11 @@ O ZOLD ARM pretende executar o **userland iOS** (não modificado) sobre Android 
 - **Frameworks Apple** — UIKit, Foundation, CoreGraphics, CoreAnimation, Metal, IOKit, etc.
 - **Aplicativos IPA** — apps do usuário (apenas builds não criptografados)
 
+Para o marco 1, o mínimo realista é: dyld + shared cache + libsystem + um processo/app simples (começar por CLI) e as syscalls/Mach/threads necessárias. launchd/SpringBoard, frameworks gráficos e o resto do iOS completo são o alvo maior, não necessariamente o primeiro marco.
+
 ### Preparação do userland (pipeline fwprep, planejado)
 
-Para preparar o userland iOS, será necessário implementar um pipeline similar ao `tools/fwprep` do iDroid:
+Para preparar o userland iOS, será necessário implementar um pipeline similar ao `tools/fwprep` do iDroid. Ele deve gerar um **pacote de userland versionado** (não um firmware único), priorizando iOS 16; iOS 26/27 entram depois. O marco 1 precisa de dyld/shared cache + libsystem + um app/processo, não necessariamente launchd/SpringBoard completo:
 
 1. **Baixar IPSW** da Apple (firmware oficial do iPhone)
 2. **Extrair** imagens AEA/APFS do IPSW

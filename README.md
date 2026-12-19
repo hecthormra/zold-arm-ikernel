@@ -2,6 +2,8 @@
 
 **Status: early prototype. A synthetic ARM64 guest runs under qemu-aarch64; real iOS userland is not supported.**
 
+**Userland target:** real iOS 16 userland + an app/process, native ARM64 on a future Android device; iOS 26/27 later via versioning/plugins. No single firmware/IPSW. Currently only synthetic guests are validated under qemu (test harness), not real userland.
+
 ZOLD ARM is an experimental, GPL-3.0-or-later project that aims to run compatible iOS ARM64 userland components on Android/Linux ARM64 **without root and without CPU emulation**. Android remains the host OS.
 
 This repository contains two components:
@@ -24,7 +26,7 @@ This repository contains two components:
 
 ## What does NOT work (honest limitations)
 
-- **No real iOS userland.** Running SpringBoard/launchd/Apps needs dyld + the dyld shared cache, the ObjC runtime, Apple frameworks, Mach IPC, and many more syscalls — none implemented. Only small synthetic Mach-O binaries with `write`/`exit` and the BSD syscalls listed above are executed.
+- **No real iOS userland yet.** The target is real iOS 16 userland + an app/process natively on a future Android device; that needs dyld + the dyld shared cache, the ObjC runtime, Apple frameworks, Mach IPC, and many more syscalls — none implemented. Currently only small synthetic Mach-O binaries with `write`/`exit` and the BSD syscalls listed above are executed.
 - **No dyld / shared cache / frameworks / fwprep.** Documented only; the repo includes no Apple code.
 - **Syscall coverage is partial.** Unsupported syscalls return `-ENOSYS`; the implemented scalar/fd set is listed above, with no threads/multiprocess and no guest-delivered signals beyond the trap handler. `brk` is a runtime extension (XNU has no `brk`; 17/69/214 are nosys), `madvise` validates but does not apply reclaim policies, `msync` is a no-op for private/anonymous mappings, `mlock`/`munlock`/`mlockall`/`munlockall` return `ENOSYS`, and `gettimeofday` does not emulate `mach_absolute_time` (returns 0).
 - **No graphics/Apple API translation.** `supports_metal()` is `false`; no rendering.
@@ -32,7 +34,7 @@ This repository contains two components:
 - **No seccomp/userfaultfd wiring.** Traps use the `brk`/SIGILL+SIGTRAP trampoline instead.
 - **No fwprep/userland preparation.** You must obtain Apple firmware/userland legally yourself; this repo does not include Apple code.
 
-**Realistic milestone achieved (prototype):** small self-contained ARM64 Mach-Os load and run under qemu-aarch64 and exit 0 — `write`+`exit`, the memory-syscall guest (`MEMOK`: mmap/mprotect/munmap/brk), and the BSD syscall guest (`BSDOK`: initial stack/auxv, identity, gettimeofday, open flags, symlink/readlink, mkdir, pipe/dup/dup2/fcntl, ioctl). Real iOS apps (SpringBoard etc.) remain a much larger effort.
+**Current prototype milestone (synthetic guests):** small self-contained ARM64 Mach-Os load and run under qemu-aarch64 and exit 0 — `write`+`exit`, the memory-syscall guest (`MEMOK`: mmap/mprotect/munmap/brk), and the BSD syscall guest (`BSDOK`: initial stack/auxv, identity, gettimeofday, open flags, symlink/readlink, mkdir, pipe/dup/dup2/fcntl, ioctl). The next milestone is **real iOS 16 userland + app/process** natively on a future Android device; iOS 26/27 later via versioning/plugins. Real iOS apps (SpringBoard etc.) remain a much larger effort.
 
 ## Build
 

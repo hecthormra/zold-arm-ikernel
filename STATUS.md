@@ -18,6 +18,22 @@ This file describes what is actually implemented in the code today, vs. what is 
 | Userland prep (fwprep) | **not implemented** | Documented only. No IPSW extraction / dyld shared cache handling. |
 | CI / Android packaging | **manual** | No CI workflow; APK/`.so` built locally with the NDK and packaged via jniLibs. |
 
+## Target e fases (decisão do projeto)
+
+- **Marco 1:** userland iOS 16 real + app/processo, em execução nativa ARM64 em dispositivo Android (host Android/Linux); qemu é apenas teste/CI, não o alvo. Userland obtido legalmente pelo usuário; não incluído.
+- **Sem firmware único:** não hardcodar IPSW/versão/kernel; userland como pacote versionado e runtime adaptável. Pipeline de preparação (fwprep-like) ainda não implementado.
+- **iOS 26/27:** depois de iOS 16 estabilizar, via versão/plugins; não construir tudo agora.
+- **Gap atual:** o repo roda guests sintéticos; dyld/shared cache, libsystem, processos/threads e Mach não estão implementados. Não há como “fingir” userland real: é trabalho explícito.
+
+## What is needed for real iOS 16 userland
+
+- **Loader/dyld:** load the dyld shared cache and libraries, rebase/bind, dependencies, and iOS 16 layouts (today only standalone Mach-Os).
+- **Processes/threads:** create/manage iOS processes and threads, a minimal scheduler, signals.
+- **Syscalls/Mach:** complete the real surface (remaining BSD, Mach traps, IPC/MIG as needed by the app).
+- **Userland/app:** legally obtain the iOS 16 userland and choose a target app/process (start with a simple CLI/hello).
+- **Native validation:** run on the target Android device (currently available; future SoC), without qemu.
+- **iOS 26/27:** versioned adapters later, not now.
+
 ## What would be needed to run a tiny Mach-O "hello world"
 
 For synthetic guests the path is implemented: load a Mach-O `__TEXT`/`__DATA` into guest memory with correct permissions, set up an initial ARM64 stack/register state (`runtime/initial_stack.rs`), intercept `svc #0x80` via `brk #0x80` + SIGTRAP and dispatch to the runtime, implement `write`/`exit`, and return from the trap. All of this is validated under qemu-aarch64 (see Test status).

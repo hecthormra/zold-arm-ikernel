@@ -165,9 +165,16 @@ O ZOLD ARM **pretende** executar componentes do userland iOS (não modificado) s
 - **libdyld** — linkedor dinâmico
 - **Frameworks Apple** (UIKit, Foundation, etc.)
 
+### Target de fases
+
+- **Marco 1 — iOS 16 real:** userland iOS 16 real + app/processo, em ARM64 nativo em dispositivo Android futuro; qemu é apenas teste/CI. Userland legal, não incluído.
+- **Sem firmware único:** não hardcodar IPSW/versão/kernel; userland como pacote versionado e runtime adaptável. Pipeline de preparação ainda não implementado.
+- **iOS 26/27:** depois de iOS 16 estabilizar, via versionamento/plugins; não construir agora.
+- **Gap:** o estado atual roda guests sintéticos; dyld/shared cache, libsystem, processos/threads e Mach não estão implementados.
+
 ### Como preparar o userland (inspirado no iDroid `fwprep`)
 
-O iDroid usa `tools/fwprep` (Go) para preparar o firmware. Para o ZOLD ARM, será necessário um pipeline semelhante (**ainda não implementado neste repo**):
+O iDroid usa `tools/fwprep` (Go) para preparar o firmware. Para o ZOLD ARM, será necessário um pipeline semelhante (**ainda não implementado neste repo**). Ele deve gerar um **pacote de userland versionado** (não um firmware único), priorizando iOS 16; iOS 26/27 entram depois. O marco 1 precisa de dyld/shared cache + libsystem + um app/processo, não necessariamente launchd/SpringBoard completo:
 
 1. **Baixar IPSW** da Apple (firmware do iPhone)
 2. **Extrair** AEA/APFS do IPSW
@@ -197,7 +204,7 @@ iOS (guest userland) — NÃO incluído neste repositório
 └── apps do usuário (IPA)
 ```
 
-> **Status atual:** este diagrama descreve a arquitetura-alvo. O código atual não executa userland iOS; veja `STATUS.md`.
+> **Status atual:** este diagrama descreve a arquitetura-alvo. O código atual não executa userland iOS; valida apenas guests sintéticos em qemu (harness de teste). Veja `STATUS.md`.
 
 ---
 
