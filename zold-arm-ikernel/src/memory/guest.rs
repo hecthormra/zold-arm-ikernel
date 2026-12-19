@@ -154,12 +154,36 @@ impl GuestMemory {
         let mut regions = self.regions.write();
         remove_range_locked(&mut regions, addr, size);
 
-        let ptr = map_anonymous(addr, size, prot, MAP_FIXED_NOREPLACE);
+        let mut ptr = map_anonymous(addr, size, prot, MAP_FIXED_NOREPLACE);
         if ptr == libc::MAP_FAILED {
             let err = last_errno();
+            if err == libc::EINVAL {
+                // Kernel do host sem suporte a MAP_FIXED_NOREPLACE (introduzido
+                // no Linux 4.17). Como fallback de protótipo para o range
+                // reservado ao guest, tenta MAP_FIXED. Pode sobrescrever um
+                // mapeamento existente; aceitável apenas dentro do range do
+                // guest (0x100000000..0x200000000) que é reservado ao runtime.
+                ptr = map_anonymous(addr, size, prot, libc::MAP_FIXED);
+                if ptr != libc::MAP_FAILED {
+                    regions.push(MappedRegion {
+                        base: addr,
+                        size,
+                        prot,
+                        data: ptr as *mut u8,
+                    });
+                    regions.sort_by_key(|r| r.base);
+                    return Ok(());
+                }
+                let err2 = last_errno();
+                return Err(GuestMemError::Mmap(format!(
+                    "mmap FIXED_NOREPLACE(addr={addr:#x}) errno={err}; fallback FIXED errno={err2}"
+                )));
+            }
             // Se sobrou um mapeamento do host fora da nossa tabela, NOREPLACE
-            // falha: não sobrescrevemos nada.
-            return Err(GuestMemError::Errno(if err == libc::EEXIST { libc::ENOMEM } else { err }));
+            // falha com EEXIST: não sobrescrevemos nada.
+            return Err(GuestMemError::Mmap(format!(
+                "mmap FIXED_NOREPLACE(addr={addr:#x}) errno={err}"
+            )));
         }
 
         regions.push(MappedRegion {

@@ -15,7 +15,22 @@ use crate::memory::guest::create_default_guest_memory;
 static LAST_ERROR: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
 
 fn set_last_error(msg: String) {
+    let msg_for_log = msg.clone();
     *LAST_ERROR.lock() = msg;
+    #[cfg(target_os = "android")]
+    unsafe {
+        extern "C" {
+            fn __android_log_write(prio: c_int, tag: *const u8, text: *const u8) -> c_int;
+        }
+        let tag = b"zold-arm-ikernel\0";
+        if let Ok(cmsg) = std::ffi::CString::new(msg_for_log.as_bytes()) {
+            __android_log_write(6, tag.as_ptr(), cmsg.as_ptr());
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        eprintln!("zold-arm-ikernel: {}", msg_for_log);
+    }
 }
 
 /// Handle opaco para o Runtime (ponteiro como jlong)
