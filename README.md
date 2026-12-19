@@ -43,7 +43,7 @@ This repository contains two components:
 
 **Bundles:**
 - **Synthetic bundle** (`examples/gen_userland_bundle.rs`): libSystem stub with `_memcpy` and `N_INDR` alias `_strcpy`, plus `bin/ps`; runs under qemu-aarch64, printing `hello` and exiting 0.
-- **Real iOS 16 bundle** (`/bin/ps` from iPhone10,3, iOS 16.7.16 build 20H392): loads under qemu-aarch64 via mini-dyld + libSystem stubs, resolves `LC_LOAD_DYLIB` dependencies and `LC_DYLD_CHAINED_FIXUPS`, redirects unresolved binds to stubs, and terminates via `_exit` without crash. No useful process output yet (most libc functions are stubs).
+- **Real iOS 16 bundle** (`/bin/ps` from iPhone10,3, iOS 16.7.16 build 20H392): loads under qemu-aarch64 via mini-dyld + libSystem stubs, resolves `LC_LOAD_DYLIB` dependencies and `LC_DYLD_CHAINED_FIXUPS`, redirects unresolved binds to syscall stubs (`_exit`, `_write`, `_getpid`, `_getuid`, `_time`, `_ioctl`, `_access`, `_putchar`, `_puts`, `_printf`, `_malloc`, `_free`, `_calloc`, `_realloc`, `_memcpy`, `strcmp`, `strlen`, `strcpy`, `strchr`) and Mach/BSD kernel stubs (`_mach_task_self_`, `_mach_port_deallocate`, `_mach_vm_region`, `_sysctl`, `_proc_pidinfo`, `_kpersona_pidinfo`, `_task_read_for_pid`, `_vm_deallocate`, `task_info`, `task_threads`, `thread_info`), and terminates via `_exit` without crash. No useful process output yet (kernel info stubs return fixed values).
 
 The next milestone is **real iOS 16 userland + app/process** natively on a future Android device; iOS 26/27 later via versioning/plugins. Real iOS apps (SpringBoard etc.) remain a much larger effort.
 
