@@ -256,6 +256,10 @@ extern "C" fn sigtrap_handler(
         } else {
             "sinal"
         };
+        eprintln!(
+            "trap inválido ({sig}) em pc=0x{:x}: instrução {} (esperado brk #0x80 = 0x{:08x})",
+            pc, detail, BRK_80
+        );
         trampoline.trap_error = Some(format!(
             "trap inválido ({sig}) em pc=0x{pc:x}: instrução {detail} (esperado brk #0x80 = 0x{BRK_80:08x})"
         ));

@@ -53,6 +53,7 @@ pub const SYS_SYMLINK: u64 = 57;
 pub const SYS_READLINK: u64 = 58;
 pub const SYS_DUP2: u64 = 90;
 pub const SYS_GETTIMEOFDAY: u64 = 116;
+pub const SYS_TIME: u64 = 131;
 pub const SYS_MKDIR: u64 = 136;
 
 /// Página do guest Darwin arm64 (iOS/macOS em ARM64: 16KB).

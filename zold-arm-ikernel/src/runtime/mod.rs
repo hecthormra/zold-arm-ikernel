@@ -18,8 +18,9 @@ pub use shm::SharedArena;
 pub use exec::{ExecContext, GuestThread, GuestRegs, ThreadState};
 pub use signal::{patch_all_executable_segments, setup_sigtrap_handler};
 pub use arch::{TrampolineContext, RegContext, install_sigtrap_handler, patch_svc_to_brk, set_trampoline_ptr};
+use std::collections::HashMap;
 use std::sync::Arc;
-use crate::memory::guest::{GuestMemory, create_bundle_guest_memory, create_default_guest_memory, PROT_READ, PROT_WRITE};
+use crate::memory::guest::{GuestMemory, create_bundle_guest_memory, create_default_guest_memory, PROT_READ, PROT_WRITE, PROT_EXEC};
 use crate::monitor::{MetricsCollector, SharedMetrics};
 use crate::loader::Loader;
 
@@ -219,6 +220,8 @@ impl Runtime {
                     self.trampoline.guest_regs.x[5],
                 ];
 
+                eprintln!("[runtime] syscall raw_number={}, pc=0x{:x}, args={:?}", raw_number, self.trampoline.guest_regs.pc, args);
+
                 match self.dispatch_darwin_syscall(raw_number, args)? {
                     Some(code) => return Ok(code as i32),
                     None => {}
@@ -292,8 +295,23 @@ impl Runtime {
         bundle_root: &std::path::Path,
         exe_name: &str,
     ) -> Result<i32, String> {
-        let entry = crate::loader::load_bundle(&self.guest_mem, main_data, bundle_root)
-            .map_err(|e| format!("Falha ao carregar bundle: {}", e))?;
+        // Endereço do stub genérico (`ret`) usado como fallback para binds de
+        // símbolos não encontrados que não têm um stub de syscall dedicado.
+        const STUB_ADDR: u64 = 0x2e0000000;
+
+        let stub_symbols: HashMap<String, u64> =
+            crate::loader::stub_addresses().into_iter().collect();
+        let stub_bytes: Vec<(String, Vec<u8>)> = crate::loader::stub_bytes();
+
+        let entry = crate::loader::load_bundle(
+            &self.guest_mem,
+            main_data,
+            bundle_root,
+            STUB_ADDR,
+            &stub_symbols,
+            &stub_bytes,
+        )
+        .map_err(|e| format!("Falha ao carregar bundle: {}", e))?;
 
         // Inicializa o brk após todas as imagens (dylibs incluídas), antes da stack.
         let brk_start = self.guest_mem.highest_addr().unwrap_or(entry);

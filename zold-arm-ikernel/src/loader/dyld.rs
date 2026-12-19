@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
+use crate::loader::{stub_addresses, stub_bytes, stub_len, STUB_BASE};
 use crate::loader::macho::{
     LC_DYLD_CHAINED_FIXUPS, LC_SYMTAB, N_ABS, N_EXT, N_INDR, N_SECT, N_TYPE_MASK, Nlist64,
     SymtabCommand,
@@ -366,10 +367,12 @@ fn resolve_in(
     for dep in &images[idx].parsed.dylibs {
         if let Some(&di) = by_name.get(dep) {
             if let Ok(addr) = resolve_in(images, by_name, di, name, visited) {
+                eprintln!("resolve_in: {} -> 0x{:x} (dep idx {})", name, addr, di);
                 return Ok(addr);
             }
         }
     }
+    eprintln!("resolve_in: {} -> NÃO ENCONTRADO", name);
     Err(format!("símbolo {} não encontrado", name))
 }
 
@@ -401,6 +404,8 @@ fn apply_image_fixups(
     images: &[DyldImage],
     by_name: &HashMap<String, usize>,
     idx: usize,
+    stub_addr: u64,
+    stub_symbols: &HashMap<String, u64>,
 ) -> Result<(), String> {
     let img = &images[idx];
     let Some((dataoff, datasize)) = has_chained_fixups(&img.data)? else {
@@ -528,17 +533,36 @@ fn apply_image_fixups(
                             let imp = imports
                                 .get(ordinal as usize)
                                 .ok_or_else(|| format!("import {} inválido", ordinal))?;
-                            let target = resolve_import(
+                            match resolve_import(
                                 images,
                                 by_name,
                                 idx,
                                 imp.lib_ordinal,
                                 &imp.name,
-                            )?
-                            .checked_add(addend)
-                            .ok_or("overflow bind")?;
-                            mem.write(mem_pos, &target.to_le_bytes())
-                                .map_err(|e| format!("escrever bind: {:?}", e))?;
+                            ) {
+                                Ok(addr) => {
+                                    let target = addr
+                                        .checked_add(addend)
+                                        .ok_or("overflow bind")?;
+                                    mem.write(mem_pos, &target.to_le_bytes())
+                                        .map_err(|e| format!("escrever bind: {:?}", e))?;
+                                }
+                                Err(e) => {
+                                    // Símbolo não exportado por nenhuma imagem
+                                    // carregada. Tenta um stub de syscall
+                                    // conhecido (ex.: _exit, _write); se não
+                                    // houver, usa o stub genérico `ret`.
+                                    let target = stub_symbols
+                                        .get(&imp.name)
+                                        .copied()
+                                        .unwrap_or(stub_addr);
+                                    let _ = mem.write(mem_pos, &target.to_le_bytes());
+                                    eprintln!(
+                                        "Aviso: bind não resolvido '{}' -> 0x{:x}: {}",
+                                        imp.name, target, e
+                                    );
+                                }
+                            }
                         } else {
                             // target 36 bits + high8 = offset relativo à base.
                             let target =
@@ -572,11 +596,37 @@ fn apply_image_fixups(
 
 /// Carrega o executável principal e suas dependências do bundle, aplica os
 /// chained fixups e retorna o endereço de entry.
+/// `stub_addr` é o endereço de um "stub" genérico (`ret`) usado como fallback
+/// para binds de símbolos não encontrados. `stub_symbols` mapeia nomes de
+/// símbolos conhecidos para endereços de stubs de syscall funcionais.
+/// `stub_bytes` contém os bytes de máquina dos stubs, que são mapeados na
+/// memória do guest antes de aplicar os fixups.
 pub fn load_bundle(
     mem: &GuestMemory,
     main_data: &[u8],
     bundle_root: &Path,
+    stub_addr: u64,
+    stub_symbols: &HashMap<String, u64>,
+    stub_bytes: &[(String, Vec<u8>)],
 ) -> Result<u64, String> {
+    // Mapear os stubs de syscall na memória do guest (executáveis).
+    // Mapeia toda a região de uma só vez para evitar que mem.map de um stub
+    // sobrescreva (munmap) a página de outro stub vizinho.
+    let total_size: u64 = stub_bytes.iter().map(|(_, b)| stub_len(b) as u64).sum();
+    mem.map(STUB_BASE, total_size, PROT_READ | PROT_WRITE | PROT_EXEC)
+        .map_err(|e| format!("Falha ao mapear região de stubs: {e:?}"))?;
+    let mut offset = 0u64;
+    for (name, bytes) in stub_bytes.iter() {
+        let addr = stub_symbols
+            .get(name)
+            .copied()
+            .unwrap_or_else(|| panic!("stub sem endereço: {name}"));
+        debug_assert_eq!(addr, STUB_BASE + offset);
+        mem.write(addr, bytes)
+            .map_err(|e| format!("Falha ao escrever stub {name}: {e:?}"))?;
+        offset += stub_len(bytes) as u64;
+    }
+
     let mut loader = BundleLoader {
         mem,
         bundle_root,
@@ -584,9 +634,16 @@ pub fn load_bundle(
         by_name: HashMap::new(),
         main_idx: 0,
     };
-    loader.load(main_data, true)?;
+    loader.load(main_data, true, None)?;
     for i in 0..loader.images.len() {
-        apply_image_fixups(mem, &loader.images, &loader.by_name, i)?;
+        apply_image_fixups(
+            mem,
+            &loader.images,
+            &loader.by_name,
+            i,
+            stub_addr,
+            stub_symbols,
+        )?;
     }
     let main = &loader.images[loader.main_idx];
     let entry_off = main
@@ -597,7 +654,7 @@ pub fn load_bundle(
 }
 
 impl<'a> BundleLoader<'a> {
-    fn load(&mut self, data: &[u8], is_main: bool) -> Result<usize, String> {
+    fn load(&mut self, data: &[u8], is_main: bool, rel_path: Option<&str>) -> Result<usize, String> {
         let parsed = parse_macho(data).map_err(|e| format!("parse Mach-O: {:?}", e))?;
         let base = image_base(&parsed);
         map_image(self.mem, data, &parsed)?;
@@ -609,8 +666,21 @@ impl<'a> BundleLoader<'a> {
             parsed,
             symbols,
         });
-        if let Some(name) = self.images[idx].parsed.install_name.clone() {
-            self.by_name.entry(name).or_insert(idx);
+        // Usa install_name do Mach-O; se não houver (ex.: imagem extraída do
+        // dyld_shared_cache sem LC_ID_DYLIB), usa o caminho relativo como chave.
+        // Registra AMBOS: o install_name (quando confiável) e o caminho relativo
+        // (o nome que dependentes usam em LC_LOAD_DYLIB). Isso protege contra
+        // install_name corrompido no dyld_shared_cache reconstruído.
+        let install_name = self.images[idx]
+            .parsed
+            .install_name
+            .clone();
+        let rel_key = rel_path.map(|p| format!("/{}", p));
+        if let Some(name) = &install_name {
+            self.by_name.entry(name.clone()).or_insert(idx);
+        }
+        if let Some(name) = &rel_key {
+            self.by_name.entry(name.clone()).or_insert(idx);
         }
         if is_main {
             self.main_idx = idx;
@@ -622,9 +692,18 @@ impl<'a> BundleLoader<'a> {
             }
             let rel = dep.trim_start_matches('/');
             let path = self.bundle_root.join(rel);
-            let dep_data = fs::read(&path)
-                .map_err(|e| format!("ler dylib {}: {}", path.display(), e))?;
-            self.load(&dep_data, false)?;
+            match fs::read(&path) {
+                Ok(dep_data) => {
+                    let _ = self.load(&dep_data, false, Some(rel));
+                }
+                Err(_) => {
+                    // Dylib não encontrada no bundle (ex.: imagem só existe
+                    // dentro do dyld_shared_cache). Símbolos que dependam
+                    // dela não serão resolvidos, mas o carregamento continua
+                    // para dylibs disponíveis.
+                    eprintln!("Aviso: dylib não encontrada: {}", dep);
+                }
+            }
         }
         Ok(idx)
     }

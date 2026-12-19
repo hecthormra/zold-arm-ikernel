@@ -3,9 +3,11 @@
 mod error;
 pub mod macho;
 mod dyld;
+mod libsystem_stubs;
 mod parser;
 
 pub use error::{MachOError, Result};
+pub use libsystem_stubs::{stub_addresses, stub_bytes, stub_len, STUB_BASE};
 pub use macho::*;
 pub use dyld::load_bundle;
 pub use parser::{parse_macho, is_macho, LoadedSegment, LoadedSection, ParsedMachO, MachOParser};
