@@ -13,8 +13,8 @@ android {
         applicationId = "com.zold.iosarm"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.0-beta.2"
+        versionCode = 3
+        versionName = "0.1.0-beta.3"
         
         // Configuração NDK
         ndk {
