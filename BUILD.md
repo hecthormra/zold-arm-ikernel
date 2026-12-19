@@ -167,7 +167,7 @@ O ZOLD ARM **pretende** executar componentes do userland iOS (não modificado) s
 
 ### Target de fases
 
-- **Marco 1 — iOS 16 real:** userland iOS 16 real + app/processo, em ARM64 nativo em dispositivo Android futuro; qemu é apenas teste/CI. Userland legal, não incluído.
+- **Marco 1 — iOS 16 real:** userland iOS 16 real + app/processo, em ARM64 nativo em dispositivo Android futuro; qemu é apenas teste/CI. Userland legal, não incluído. Primeiro alvo: CLI `true`/`ls` com bundle pronto (shared cache + libs); sem GUI/launchd ainda.
 - **Sem firmware único:** não hardcodar IPSW/versão/kernel; userland como pacote versionado e runtime adaptável. Pipeline de preparação ainda não implementado.
 - **iOS 26/27:** depois de iOS 16 estabilizar, via versionamento/plugins; não construir agora.
 - **Gap:** o estado atual roda guests sintéticos; dyld/shared cache, libsystem, processos/threads e Mach não estão implementados.

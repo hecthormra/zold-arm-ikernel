@@ -34,6 +34,14 @@ This file describes what is actually implemented in the code today, vs. what is 
 - **Native validation:** run on the target Android device (currently available; future SoC), without qemu.
 - **iOS 26/27:** versioned adapters later, not now.
 
+### First spike: `/bin/true` (then `/bin/ls`) with a ready iOS 16 bundle
+
+- **Bundle:** dyld shared cache + the required libsystem/dylibs, versioned and legally obtained; define a manifest (paths, slide, build IDs) once the bundle is available.
+- **Goal:** load the bundle, run the CLI as a real process — `true` exits 0, `ls` lists a directory — natively on an Android device (current and future SoC), with qemu only as a smoke test.
+- **Key work:** dyld/shared-cache mapping + rebase/bind, dependent dylib loading, process launch (there is no process manager yet), and the syscall/Mach/thread surface `true`/`ls` need (start with the subset, expand iteratively), plus file access for `ls`.
+- **Acceptance:** real exit codes/output, no simulated results, no qemu in the target path.
+- **Out of scope for the spike:** launchd/SpringBoard, GUI/apps, full frameworks, iOS 26/27.
+
 ## What would be needed to run a tiny Mach-O "hello world"
 
 For synthetic guests the path is implemented: load a Mach-O `__TEXT`/`__DATA` into guest memory with correct permissions, set up an initial ARM64 stack/register state (`runtime/initial_stack.rs`), intercept `svc #0x80` via `brk #0x80` + SIGTRAP and dispatch to the runtime, implement `write`/`exit`, and return from the trap. All of this is validated under qemu-aarch64 (see Test status).

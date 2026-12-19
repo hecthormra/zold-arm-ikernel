@@ -2,7 +2,7 @@
 
 **Status: early prototype. A synthetic ARM64 guest runs under qemu-aarch64; real iOS userland is not supported.**
 
-**Userland target:** real iOS 16 userland + an app/process, native ARM64 on a future Android device; iOS 26/27 later via versioning/plugins. No single firmware/IPSW. Currently only synthetic guests are validated under qemu (test harness), not real userland.
+**Userland target:** real iOS 16 userland + an app/process, native ARM64 on a future Android device; iOS 26/27 later via versioning/plugins. No single firmware/IPSW. First spike: `/bin/true`/`/bin/ls` with a ready iOS 16 bundle (dyld shared cache + libs). Currently only synthetic guests are validated under qemu (test harness), not real userland.
 
 ZOLD ARM is an experimental, GPL-3.0-or-later project that aims to run compatible iOS ARM64 userland components on Android/Linux ARM64 **without root and without CPU emulation**. Android remains the host OS.
 
