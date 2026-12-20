@@ -128,10 +128,16 @@ jobs:
           RUSTFLAGS="-C linker=aarch64-linux-gnu-gcc" cargo build --release --target aarch64-unknown-linux-gnu 2>&1 | tail -2
           B=../target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel
           [ -x ../zold-arm-ikernel/target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel ] && B=target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel
-          timeout 120 qemu-aarch64 -L /usr/aarch64-linux-gnu $B --bundle ../bundle --main ../bundle/bin/ps > /tmp/ps.log 2>&1 || true
+          timeout 120 qemu-aarch64 -L /usr/aarch64-linux-gnu \
+            -dfilter 0x100000000+0x200000000 -d in_asm,exec,nochain -D /tmp/exec.log \
+            $B --bundle ../bundle --main ../bundle/bin/ps > /tmp/ps.log 2>&1 || true
           tail -25 /tmp/ps.log
           if grep -q "uncaught target signal" /tmp/ps.log; then
             echo "::warning::/bin/ps crashou no qemu (uncaught target signal); veja o log acima" | tee -a "$GITHUB_STEP_SUMMARY"
+            # Imprime apenas endereços dos ultimos blocos guest; os bytes ficam
+            # no /tmp/exec.log do runner e nao sao publicados.
+            echo "ultimos PCs guest antes do crash:"
+            grep -aE '^0x[0-9a-f]+:' /tmp/exec.log | tail -8 || true
           fi
 
       - name: Cifrar (so se houver chave publica)
