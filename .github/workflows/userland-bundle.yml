@@ -113,6 +113,8 @@ jobs:
                    /usr/lib/system/libsystem_sandbox.dylib /usr/lib/system/libsystem_secinit.dylib /usr/lib/system/libsystem_symptoms.dylib \
                    /usr/lib/system/libsystem_trace.dylib /usr/lib/system/libunwind.dylib /usr/lib/system/libxpc.dylib \
                    /usr/lib/system/libkxld.dylib /usr/lib/system/liblaunch.dylib /usr/lib/system/libquarantine.dylib \
+                    /usr/lib/system/libcache.dylib /usr/lib/system/libcommonCrypto.dylib \
+                    /usr/lib/system/libsystem_collections.dylib \
                    /usr/lib/libc++.1.dylib /usr/lib/libc++abi.dylib /usr/lib/libobjc.A.dylib /usr/lib/libz.1.dylib; do
             out="bundle$(dirname $d)"; mkdir -p "$out"
             ./tools/ipsw dyld macho "$DSC" "$d" --extract --output "$out" >/tmp/x.log 2>&1 \
@@ -126,7 +128,11 @@ jobs:
           RUSTFLAGS="-C linker=aarch64-linux-gnu-gcc" cargo build --release --target aarch64-unknown-linux-gnu 2>&1 | tail -2
           B=../target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel
           [ -x ../zold-arm-ikernel/target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel ] && B=target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel
-          timeout 120 qemu-aarch64 -L /usr/aarch64-linux-gnu $B --bundle ../bundle --main ../bundle/bin/ps 2>&1 | tail -25 || true
+          timeout 120 qemu-aarch64 -L /usr/aarch64-linux-gnu $B --bundle ../bundle --main ../bundle/bin/ps > /tmp/ps.log 2>&1 || true
+          tail -25 /tmp/ps.log
+          if grep -q "uncaught target signal" /tmp/ps.log; then
+            echo "::warning::/bin/ps crashou no qemu (uncaught target signal); veja o log acima" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Cifrar (so se houver chave publica)
         run: |
