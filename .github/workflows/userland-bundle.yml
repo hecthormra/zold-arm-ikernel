@@ -34,12 +34,13 @@ jobs:
           curl -fsSL "https://api.ipsw.me/v4/device/iPhone10,3?type=ipsw" -o dev.json
           row=$(jq -r '[.firmwares[] | select(.version|startswith("16."))][0] | [.version,.buildid,.url] | @tsv' dev.json)
           url=$(echo "$row" | cut -f3); echo "IPSW $row"
-          python - <<PY
+          ok=0; for t in 1 2 3 4 5; do if python - <<PY
           from remotezip import RemoteZip
           z = RemoteZip("$url")
           for n in ("087-86698-044.dmg", "087-86593-047.dmg"):  # rootfs e cryptex do sistema
               print("baixando", n, flush=True); z.extract(n, "ipsw")
           PY
+          then ok=1; break; fi; echo "tentativa $t falhou; repetindo"; sleep 20; done; [ $ok = 1 ]
           mkdir -p bundle cache
           7z x -y ipsw/087-86698-044.dmg bin/ps -obundle >/dev/null
           # 7z nao le os .dyldlinkedit/.symbols (compressao APFS): extrai o resto e mostra o que falta
