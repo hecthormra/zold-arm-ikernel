@@ -6,6 +6,14 @@
 #include <string.h>
 #include "lzfse.h"
 #include "lzfse_internal.h"
+#include "lzvn_decode_base.h"
+
+static size_t lzvn_chunk(uint8_t *dst, size_t want, const uint8_t *src, size_t len) {
+  lzvn_decoder_state st; memset(&st, 0, sizeof st);
+  st.src = src; st.src_end = src + len; st.dst = dst; st.dst_begin = dst; st.dst_end = dst + want;
+  lzvn_decode(&st);
+  return (size_t)(st.dst - st.dst_begin);
+}
 
 static uint8_t *slurp(const char *p, size_t *n) {
   FILE *f = fopen(p, "rb"); if (!f) { perror(p); exit(1); }
@@ -31,7 +39,7 @@ int main(int argc, char **argv) {
     uint8_t *src = r + s; size_t len = e - s, got;
     if (type == 8) {
       if (src[0] == 0x06) { memcpy(out + i * 65536, src + 1, want); got = want; }
-      else got = lzvn_decode_buffer(out + i * 65536, want, src, len);
+      else got = lzvn_chunk(out + i * 65536, want, src, len);
     } else {
       if (src[0] == 0xff) { memcpy(out + i * 65536, src + 1, want); got = want; }
       else got = lzfse_decode_buffer(out + i * 65536, want, src, len, NULL);
