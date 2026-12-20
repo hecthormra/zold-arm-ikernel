@@ -1,0 +1,20 @@
+
+name: Temporary Void Linux Shell
+
+on:
+  workflow_dispatch:
+
+jobs:
+  shell:
+    runs-on: ubuntu-latest
+    container:
+      image: voidlinux/voidlinux:latest
+
+    steps:
+      - name: Install dependencies
+        run: |
+          xbps-install -Syu
+          xbps-install -y bash git curl tmux
+
+      - name: Start interactive shell
+        uses: mxschmitt/action-tmate@v3
