@@ -584,6 +584,50 @@ impl GuestMemory {
             .collect()
     }
 
+    /// Percorre todas as palavras de 32 bits das regiões executáveis e aplica `f`;
+    /// quando `f` devolve `Some(nova)`, a palavra é substituída (patch de código).
+    ///
+    /// Regiões sem PROT_WRITE ganham escrita temporária no mprotect real (sem EXEC
+    /// durante o patch, para respeitar W^X) e voltam à proteção original depois;
+    /// o icache é invalidado nas regiões alteradas. Retorna quantas palavras mudaram.
+    pub fn patch_exec_words<F: FnMut(u32) -> Option<u32>>(&self, mut f: F) -> Result<usize, GuestMemError> {
+        let regions = self.regions.write();
+        let mut count = 0usize;
+        for r in regions.iter().filter(|r| r.prot & PROT_EXEC != 0) {
+            let len = (r.size as usize) & !3;
+            if len == 0 {
+                continue;
+            }
+            let base = r.data as *mut libc::c_void;
+            let need_rw = r.prot & PROT_WRITE == 0 || r.prot & PROT_EXEC != 0;
+            if need_rw {
+                let rc = unsafe { libc::mprotect(base, r.size as usize, libc::PROT_READ | libc::PROT_WRITE) };
+                if rc != 0 {
+                    return Err(GuestMemError::Errno(last_errno()));
+                }
+            }
+            let words = unsafe { std::slice::from_raw_parts_mut(r.data as *mut u32, len / 4) };
+            let mut changed = 0usize;
+            for w in words.iter_mut() {
+                if let Some(n) = f(*w) {
+                    *w = n;
+                    changed += 1;
+                }
+            }
+            if need_rw {
+                let rc = unsafe { libc::mprotect(base, r.size as usize, host_prot(r.prot)) };
+                if rc != 0 {
+                    return Err(GuestMemError::Errno(last_errno()));
+                }
+            }
+            if changed > 0 {
+                flush_icache(r.data, len);
+            }
+            count += changed;
+        }
+        Ok(count)
+    }
+
     /// Retorna o maior endereço final mapeado (para inicializar o brk).
     pub fn highest_addr(&self) -> Option<u64> {
         self.regions.read().iter().map(|r| r.base + r.size).max()
@@ -689,6 +733,30 @@ fn validate_prot(prot: u32) -> Result<u32, GuestMemError> {
     }
     Ok(prot)
 }
+
+/// Invalida o cache de instruções após alterar código (necessário em AArch64 real).
+#[cfg(target_arch = "aarch64")]
+fn flush_icache(ptr: *mut u8, len: usize) {
+    let start = ptr as usize & !63;
+    let end = ptr as usize + len;
+    unsafe {
+        let mut a = start;
+        while a < end {
+            core::arch::asm!("dc cvau, {0}", in(reg) a, options(nostack));
+            a += 64;
+        }
+        core::arch::asm!("dsb ish", options(nostack));
+        let mut a = start;
+        while a < end {
+            core::arch::asm!("ic ivau, {0}", in(reg) a, options(nostack));
+            a += 64;
+        }
+        core::arch::asm!("dsb ish", "isb", options(nostack));
+    }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn flush_icache(_ptr: *mut u8, _len: usize) {}
 
 fn host_prot(prot: u32) -> i32 {
     let mut p = 0;

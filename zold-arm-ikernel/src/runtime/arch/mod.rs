@@ -437,34 +437,18 @@ pub fn patch_svc_to_brk(mem: &GuestMemory) -> Result<usize, String> {
     // MOV Xd, X18 (x18 será o TCB montado pelo runtime).
     const MOV_X18: u32 = 0xaa1203e0;
 
-    let mut count = 0;
-
-    // Iterar regiões executáveis e substituir svc #0x80 por brk #0x80
-    for (base, size) in mem.exec_regions() {
-        let mut addr = base;
-        while addr + 4 <= base + size {
-            match mem.read_u32(addr) {
-                Ok(insn) => {
-                    if insn == SVC_80 {
-                        mem.write_u32(addr, BRK_80).map_err(|e| e.to_string())?;
-                        count += 1;
-                    } else if insn & 0xffffffe0 == MRS_TPIDRRO_EL0 {
-                        // TLS: lê x18 (TCB) em vez de TPIDRRO_EL0 do host.
-                        let rd = insn & 0x1f;
-                        let patched = MOV_X18 | rd;
-                        mem.write_u32(addr, patched).map_err(|e| e.to_string())?;
-                        count += 1;
-                    }
-                }
-                Err(_) => {
-                    // Pula endereços não mapeados dentro da região
-                }
-            }
-            addr += 4;
+    // Varre as regiões executáveis (com escrita temporária no mprotect real).
+    mem.patch_exec_words(|insn| {
+        if insn == SVC_80 {
+            Some(BRK_80)
+        } else if insn & 0xffffffe0 == MRS_TPIDRRO_EL0 {
+            // TLS: lê x18 (TCB) em vez de TPIDRRO_EL0 do host.
+            Some(MOV_X18 | (insn & 0x1f))
+        } else {
+            None
         }
-    }
-
-    Ok(count)
+    })
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
