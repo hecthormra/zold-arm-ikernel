@@ -129,7 +129,9 @@ jobs:
           B=../target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel
           [ -x ../zold-arm-ikernel/target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel ] && B=target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel
           timeout 120 qemu-aarch64 -L /usr/aarch64-linux-gnu \
-            -dfilter 0x100000000+0x200000000 -d in_asm,exec,nochain -D /tmp/exec.log \
+            -one-insn-per-tb \
+            -dfilter 0x18dc5e000+0x2000,0x194000000+0x1000000 \
+            -d in_asm,exec,nochain -D /tmp/exec.log \
             $B --bundle ../bundle --main ../bundle/bin/ps > /tmp/ps.log 2>&1 || true
           tail -25 /tmp/ps.log
           if grep -q "uncaught target signal" /tmp/ps.log; then
