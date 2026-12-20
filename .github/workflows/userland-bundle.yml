@@ -69,6 +69,17 @@ jobs:
           ls -la cache/$D | head -60
           sudo fusermount3 -u /mnt/cryptex || true
 
+      - name: Descomprimir .dyldlinkedit (decmpfs na resource fork)
+        run: |
+          L=/tmp/apfs-fuse/3rdparty/lzfse/src
+          gcc -O2 -o decmpfs userland/decmpfs.c -I$L $(ls $L/*.c | grep -v lzfse_main.c)
+          D=cache/System/Library/Caches/com.apple.dyld
+          for f in $D/*.dyldlinkedit; do
+            [ -f "$f:com.apple.decmpfs" ] || continue
+            ./decmpfs "$f:com.apple.decmpfs" "$f:com.apple.ResourceFork" /tmp/out.bin && mv /tmp/out.bin "$f" && rm -f "$f:com.apple.decmpfs" "$f:com.apple.ResourceFork" && ls -la "$f"
+          done
+          rm -f $D/*:com.apple.* ; ls -la $D | grep -E "linkedit|symbols"
+
       - name: Dependencias do /bin/ps e ajuda do ipsw
         run: |
           ./tools/ipsw macho info bundle/bin/ps 2>&1 | grep -iE "load dylib|LC_LOAD|dylib|uuid" | head -20 || true
