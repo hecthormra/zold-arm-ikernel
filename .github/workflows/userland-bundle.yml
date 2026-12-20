@@ -79,7 +79,8 @@ jobs:
           grep -n "zbm_\|ZBM_" "$ZH" | head -12
           gcc -O2 -o decmpfs userland/decmpfs.c "$ZC" -I$L -I$(dirname "$ZH") -I$(dirname "$ZH")/.. $(ls $L/*.c | grep -v lzfse_main.c)
           D=cache/System/Library/Caches/com.apple.dyld
-          for f in $D/*.dyldlinkedit; do
+          for f in $D/*; do
+            case "$f" in *:*) continue;; esac
             [ -f "$f:com.apple.decmpfs" ] || continue
             ./decmpfs "$f:com.apple.decmpfs" "$f:com.apple.ResourceFork" /tmp/out.bin && mv /tmp/out.bin "$f" && rm -f "$f:com.apple.decmpfs" "$f:com.apple.ResourceFork" && ls -la "$f"
           done
