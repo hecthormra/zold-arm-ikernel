@@ -59,6 +59,15 @@ class IkernelNative {
 
     external fun nativeGetLastError(): String
 
+    external fun nativeDrainLog(): String
+
+    /** Linhas de diagnóstico acumuladas pelo lado nativo (e limpa o buffer). */
+    fun drainLog(): List<String> {
+        if (!sLoaded) return emptyList()
+        val t = nativeDrainLog()
+        return if (t.isEmpty()) emptyList() else t.split('\n')
+    }
+
     /** Último erro registrado pelo lado nativo (vazio se nenhum). */
     fun lastError(): String = nativeGetLastError()
 

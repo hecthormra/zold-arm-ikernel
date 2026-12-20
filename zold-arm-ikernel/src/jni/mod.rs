@@ -33,6 +33,44 @@ fn set_last_error(msg: String) {
     }
 }
 
+#[link(name = "log")]
+extern "C" {
+    fn __android_log_write(prio: c_int, tag: *const std::os::raw::c_char, text: *const std::os::raw::c_char) -> c_int;
+}
+
+/// Linhas de diagnóstico do lado nativo; o Kotlin as drena e mostra na tela.
+static LOG_BUF: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+static ITER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Escreve no logcat (tag ZoldIkernel) e guarda para a UI.
+fn nlog(msg: String) {
+    if let (Ok(tag), Ok(txt)) = (
+        std::ffi::CString::new("ZoldIkernel"),
+        std::ffi::CString::new(msg.replace('\0', " ")),
+    ) {
+        unsafe {
+            __android_log_write(4, tag.as_ptr(), txt.as_ptr());
+        }
+    }
+    let mut buf = LOG_BUF.lock();
+    if buf.len() < 300 {
+        buf.push(msg);
+    }
+}
+
+/// Entrega (e limpa) as linhas de diagnóstico acumuladas.
+///
+/// # Safety
+/// Chamado via JNI.
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeDrainLog(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let text = std::mem::take(&mut *LOG_BUF.lock()).join("\n");
+    env.new_string(text).unwrap().into_raw()
+}
+
 /// Handle opaco para o Runtime (ponteiro como jlong)
 type RuntimeHandle = jlong;
 
@@ -163,7 +201,7 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeSetupGuest(
     ) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("Falha ao montar a stack inicial: {e}");
+            nlog(format!("setup: falha ao montar a stack inicial: {e}"));
             return -1;
         }
     };
@@ -178,7 +216,12 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeSetupGuest(
     guest_regs.sp = initial.sp;
     guest_regs.pc = entry as u64;
     guest_regs.pstate = 0;
-    
+    nlog(format!(
+        "setup: pc=0x{:x} sp=0x{:x} argc={} argv=0x{:x}",
+        guest_regs.pc, guest_regs.sp, guest_regs.x[0], guest_regs.x[1]
+    ));
+    ITER.store(0, std::sync::atomic::Ordering::Relaxed);
+
     0 // sucesso
 }
 
@@ -195,19 +238,36 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeRunGuestIterat
 ) -> jint {
     let runtime = &mut *(handle as *mut Runtime);
     
+    let n = ITER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let verbose = n < 40;
+    if verbose {
+        let g = &runtime.trampoline.guest_regs;
+        nlog(format!("iter {n}: entrando pc=0x{:x} sp=0x{:x}", g.pc, g.sp));
+    }
+
     // Entrar no guest
-    if let Err(_) = runtime.trampoline.enter_guest() {
+    if let Err(e) = runtime.trampoline.enter_guest() {
+        nlog(format!("iter {n}: enter_guest falhou: {e}"));
         return -1;
+    }
+
+    if verbose {
+        let g = &runtime.trampoline.guest_regs;
+        nlog(format!(
+            "iter {n}: voltou pc=0x{:x} x16=0x{:x} x0=0x{:x} pstate=0x{:x}",
+            g.pc, g.x[16], g.x[0], g.pstate
+        ));
     }
 
     // Trap inválido (ex.: SIGILL em ud2): o handler registrou o motivo.
     if let Some(err) = runtime.trampoline.trap_error.take() {
-        eprintln!("trap inválido: {}", err);
+        nlog(format!("iter {n}: trap inválido: {err}"));
         return -1;
     }
 
     // Verificar se guest saiu (convenção: pc == 0)
     if runtime.trampoline.guest_regs.pc == 0 {
+        nlog(format!("iter {n}: pc == 0, tratado como saída do guest"));
         return 1; // exit
     }
 
@@ -225,10 +285,13 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeRunGuestIterat
     ];
 
     match runtime.dispatch_darwin_syscall(raw_number, args) {
-        Ok(Some(_)) => 1, // exit
+        Ok(Some(code)) => {
+            nlog(format!("iter {n}: guest chamou exit({code})"));
+            1 // exit
+        }
         Ok(None) => 0,    // continua
         Err(e) => {
-            eprintln!("erro no dispatch: {}", e);
+            nlog(format!("iter {n}: erro no dispatch (x16={}): {}", raw_number, e));
             -1
         }
     }

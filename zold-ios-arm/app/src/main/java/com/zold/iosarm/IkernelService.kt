@@ -28,6 +28,10 @@ class IkernelService : Service() {
         @Volatile var listener: ((String, Boolean) -> Unit)? = null
     }
 
+    private fun drainNative() {
+        native.drainLog().forEach { report("[native] $it") }
+    }
+
     private fun report(msg: String, running: Boolean = true) {
         listener?.invoke(msg, running)
     }
@@ -85,6 +89,7 @@ class IkernelService : Service() {
                 if (entry == 0L) {
                     val why = native.lastError()
                     Log.e(TAG, "Falha ao carregar Mach-O na memória do guest: $why")
+                    drainNative()
                     report("ERRO ao carregar Mach-O: $why")
                     return@Thread
                 }
@@ -112,6 +117,7 @@ class IkernelService : Service() {
                 Log.i(TAG, "Iniciando execução do guest...")
                 report("Executando guest…")
                 val exitResult = runGuestLoop()
+                drainNative()
                 Log.i(TAG, "Execução do guest finalizada: resultado=$exitResult")
                 val metrics = native.getLog()
                 Log.i(TAG, "Métricas: $metrics")
@@ -121,6 +127,7 @@ class IkernelService : Service() {
                 Log.e(TAG, "Falha ao executar Mach-O: ${e.message}", e)
                 report("ERRO: ${e.message}")
             } finally {
+                drainNative()
                 native.destroyRuntime()
                 isRunning = false
                 guestThread = null
