@@ -121,6 +121,25 @@ jobs:
               && echo "ok   $d" || { echo "FALHA $d"; tail -2 /tmp/x.log; }
           done
           find bundle -type f | sort | head -60; du -sh bundle
+          # Bases VM das imagens extraidas (somente enderecos/nomes; nenhum byte da Apple).
+          python3 - <<'PY'
+          import struct, pathlib
+          for p in sorted(pathlib.Path('bundle/usr/lib').rglob('*.dylib')):
+              d = p.read_bytes()
+              if d[:4] != b'\xcf\xfa\xed\xfe':
+                  continue
+              ncmds, = struct.unpack_from('<I', d, 16)
+              pos = 32
+              for _ in range(ncmds):
+                  cmd, sz = struct.unpack_from('<II', d, pos)
+                  if sz < 8:
+                      break
+                  if cmd == 0x19:  # LC_SEGMENT_64
+                      vmaddr, = struct.unpack_from('<Q', d, pos + 24)
+                      print(f'{vmaddr:#x} {p.name}')
+                      break
+                  pos += sz
+          PY
 
       - name: Inventario e teste no qemu
         run: |
