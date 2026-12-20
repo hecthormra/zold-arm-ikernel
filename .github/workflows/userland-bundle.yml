@@ -49,6 +49,26 @@ jobs:
           mkdir -p keep && mv ipsw/087-86593-047.dmg keep/ || true
           rm -rf ipsw
 
+      - name: Completar o cache (.dyldlinkedit/.symbols) com apfs-fuse
+        run: |
+          sudo apt-get install -y -qq fuse3 libfuse3-dev cmake g++ libbz2-dev zlib1g-dev libattr1-dev git
+          git clone --depth 1 --recurse-submodules https://github.com/sgan81/apfs-fuse.git /tmp/apfs-fuse
+          cmake -S /tmp/apfs-fuse -B /tmp/apfs-fuse/build -DCMAKE_BUILD_TYPE=Release >/dev/null
+          cmake --build /tmp/apfs-fuse/build -j4 2>&1 | tail -3
+          ls /tmp/apfs-fuse/build | head
+          sudo mkdir -p /mnt/cryptex
+          sudo chmod a+rw /dev/fuse || true
+          D=System/Library/Caches/com.apple.dyld
+          (sudo /tmp/apfs-fuse/build/apfs-dmg -o allow_other keep/087-86593-047.dmg /mnt/cryptex &) ; sleep 25
+          ls /mnt/cryptex | head
+          sudo find /mnt/cryptex -maxdepth 6 -type d -name com.apple.dyld | head
+          src=$(sudo find /mnt/cryptex -maxdepth 6 -type d -path "*System/Library/Caches/com.apple.dyld" | head -1)
+          echo "src=$src"
+          sudo cp -v "$src"/dyld_shared_cache_arm64* cache/$D/ | tail -5
+          sudo chown -R "$USER" cache
+          ls -la cache/$D | head -60
+          sudo fusermount3 -u /mnt/cryptex || true
+
       - name: Dependencias do /bin/ps e ajuda do ipsw
         run: |
           ./tools/ipsw macho info bundle/bin/ps 2>&1 | grep -iE "load dylib|LC_LOAD|dylib|uuid" | head -20 || true
