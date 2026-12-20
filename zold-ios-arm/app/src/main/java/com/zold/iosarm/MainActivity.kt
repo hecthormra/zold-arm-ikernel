@@ -42,6 +42,11 @@ class MainActivity : AppCompatActivity() {
 
         recyclerLogs.layoutManager = LinearLayoutManager(this)
         recyclerLogs.adapter = logAdapter
+        logAdapter.registerAdapterDataObserver(object : RecyclerView.AdapterDataObserver() {
+            override fun onItemRangeInserted(positionStart: Int, itemCount: Int) {
+                recyclerLogs.scrollToPosition(0) // mostra sempre o log mais novo (fica no topo)
+            }
+        })
 
         recyclerApps.layoutManager = LinearLayoutManager(this)
         recyclerApps.adapter = appAdapter

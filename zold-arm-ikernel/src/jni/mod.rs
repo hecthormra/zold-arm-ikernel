@@ -284,6 +284,17 @@ pub unsafe extern "C" fn Java_com_zold_iosarm_IkernelNative_nativeRunGuestIterat
         runtime.trampoline.guest_regs.x[5],
     ];
 
+    runtime.record_guest_trap(raw_number > 0);
+
+    // write(1|2, buf, len): mostra a saída do guest (stdout não chega ao Android)
+    if raw_number == 4 && (args[0] == 1 || args[0] == 2) {
+        let len = args[2].min(512) as usize;
+        let mut buf = vec![0u8; len];
+        if runtime.guest_mem.read(args[1], &mut buf).is_ok() {
+            nlog(format!("guest stdout: {}", String::from_utf8_lossy(&buf).trim_end()));
+        }
+    }
+
     match runtime.dispatch_darwin_syscall(raw_number, args) {
         Ok(Some(code)) => {
             nlog(format!("iter {n}: guest chamou exit({code})"));

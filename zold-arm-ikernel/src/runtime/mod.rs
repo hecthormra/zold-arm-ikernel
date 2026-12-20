@@ -105,6 +105,14 @@ impl Runtime {
         )
     }
 
+    /// Contabiliza uma syscall/trap tratada pelo loop JNI (que não passa por run()).
+    pub fn record_guest_trap(&mut self, is_syscall: bool) {
+        self.metrics.record_trap();
+        if is_syscall {
+            self.metrics.record_syscall();
+        }
+    }
+
     pub fn with_shared_metrics(config: RuntimeConfig, shared: SharedMetrics) -> Self {
         let max_proc = config.max_guest_processes;
         let arena = SharedArena::new(config.shared_arena_size);
