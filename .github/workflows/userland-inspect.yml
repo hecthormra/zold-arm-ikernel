@@ -1,0 +1,60 @@
+name: Userland inspect
+
+# Baixa o IPSW OFICIAL (CDN da Apple, URL e SHA-1 vindos do api.ipsw.me),
+# lista o conteudo e procura /bin/ps e o dyld shared cache.
+# Nada da Apple e publicado: este job so imprime nomes e tamanhos no log.
+on:
+  push:
+    branches: [userland]
+  workflow_dispatch:
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Ferramentas
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq 7zip jq
+          7z | head -3
+          pip install --quiet remotezip
+
+      - name: Descobrir IPSW (iPhone10,3, iOS 16)
+        id: ipsw
+        run: |
+          curl -fsSL "https://api.ipsw.me/v4/device/iPhone10,3?type=ipsw" -o dev.json
+          jq -r '.firmwares[] | select(.version|startswith("16.")) | [.version,.buildid,.signed,.filesize,.url] | @tsv' dev.json | head
+          row=$(jq -r '[.firmwares[] | select(.version|startswith("16."))][0] | [.version,.buildid,.sha1sum,.url] | @tsv' dev.json)
+          echo "$row"
+          echo "url=$(echo "$row" | cut -f4)" >> "$GITHUB_OUTPUT"
+          echo "sha1=$(echo "$row" | cut -f3)" >> "$GITHUB_OUTPUT"
+
+      - name: Listar conteudo do IPSW (download parcial)
+        run: |
+          python - <<PY
+          from remotezip import RemoteZip
+          z = RemoteZip("${{ steps.ipsw.outputs.url }}")
+          for i in sorted(z.infolist(), key=lambda i: -i.file_size)[:25]:
+              print(f"{i.file_size:>14}  {i.filename}")
+          PY
+
+      - name: Baixar as DMGs grandes
+        run: |
+          python - <<PY
+          from remotezip import RemoteZip
+          z = RemoteZip("${{ steps.ipsw.outputs.url }}")
+          big = [i for i in z.infolist() if i.filename.endswith(".dmg") and i.file_size > 50_000_000]
+          for i in big:
+              print("baixando", i.filename, i.file_size, flush=True)
+              z.extract(i.filename, "ipsw")
+          PY
+          ls -la ipsw; df -h . | tail -1
+
+      - name: Procurar /bin/ps e dyld shared cache
+        run: |
+          for f in ipsw/*.dmg; do
+            echo "=== $f"
+            7z l "$f" 2>&1 | head -12
+            7z l "$f" 2>&1 | grep -E "(^| )(bin/ps|usr/bin/ps)$|dyld_shared_cache|libSystem\.B\.dylib$" | head -10 || true
+          done
