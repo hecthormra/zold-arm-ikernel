@@ -23,7 +23,7 @@ jobs:
           pip install --quiet remotezip
           rustup target add aarch64-unknown-linux-gnu
           mkdir -p tools
-          url=$(curl -fsSL https://api.github.com/repos/blacktop/ipsw/releases/latest \
+          url=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/blacktop/ipsw/releases/latest \
             | jq -r '.assets[] | select(.name|test("^ipsw_.*linux_x86_64.tar.gz$")) | .browser_download_url' | head -1)
           echo "ipsw: $url"
           curl -fsSL "$url" | tar -xz -C tools
