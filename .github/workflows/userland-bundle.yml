@@ -53,7 +53,7 @@ jobs:
         run: |
           sudo apt-get install -y -qq fuse3 libfuse3-dev cmake g++ libbz2-dev zlib1g-dev libattr1-dev git
           git clone --depth 1 --recurse-submodules https://github.com/sgan81/apfs-fuse.git /tmp/apfs-fuse
-          cmake -S /tmp/apfs-fuse -B /tmp/apfs-fuse/build -DCMAKE_BUILD_TYPE=Release >/dev/null
+          cmake -S /tmp/apfs-fuse -B /tmp/apfs-fuse/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 >/dev/null
           cmake --build /tmp/apfs-fuse/build -j4 2>&1 | tail -3
           ls /tmp/apfs-fuse/build | head
           sudo mkdir -p /mnt/cryptex
