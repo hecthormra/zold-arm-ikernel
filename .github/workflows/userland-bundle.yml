@@ -42,8 +42,11 @@ jobs:
           PY
           mkdir -p bundle cache
           7z x -y ipsw/087-86698-044.dmg bin/ps -obundle >/dev/null
-          7z x -y ipsw/087-86593-047.dmg 'System/Library/Caches/com.apple.dyld/*' -ocache >/dev/null
-          ls -la bundle/bin cache/System/Library/Caches/com.apple.dyld | head -30
+          # 7z nao le os .dyldlinkedit/.symbols (compressao APFS): extrai o resto e mostra o que falta
+          7z l ipsw/087-86593-047.dmg 2>&1 | grep -E "com.apple.dyld/" | awk '{print $1,$2,$4,$NF}' | sed -n 1,80p
+          7z x -y ipsw/087-86593-047.dmg 'System/Library/Caches/com.apple.dyld/*' '-x!*.dyldlinkedit' '-x!*.symbols' -ocache >/dev/null || true
+          ls -la bundle/bin cache/System/Library/Caches/com.apple.dyld | head -60
+          mkdir -p keep && mv ipsw/087-86593-047.dmg keep/ || true
           rm -rf ipsw
 
       - name: Dependencias do /bin/ps e ajuda do ipsw
