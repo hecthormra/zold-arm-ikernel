@@ -1,0 +1,102 @@
+name: Userland bundle
+
+# Monta um bundle (bin/ps + dylibs do dyld shared cache) a partir do IPSW OFICIAL
+# do iPhone10,3 (iOS 16) baixado direto da CDN da Apple.
+# O repositorio e PUBLICO: nada da Apple e publicado em claro. O resultado so sai
+# como artefato CIFRADO com age para a chave publica em userland/age-recipient.txt.
+on:
+  push:
+    branches: [userland-bundle]
+  workflow_dispatch:
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ferramentas
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq 7zip jq age qemu-user gcc-aarch64-linux-gnu
+          pip install --quiet remotezip
+          rustup target add aarch64-unknown-linux-gnu
+          mkdir -p tools
+          url=$(curl -fsSL https://api.github.com/repos/blacktop/ipsw/releases/latest \
+            | jq -r '.assets[] | select(.name|test("linux_x86_64.tar.gz$")) | .browser_download_url' | head -1)
+          echo "ipsw: $url"
+          curl -fsSL "$url" | tar -xz -C tools
+          ls tools; ./tools/ipsw version || true
+
+      - name: Baixar IPSW parcial e extrair partes
+        run: |
+          curl -fsSL "https://api.ipsw.me/v4/device/iPhone10,3?type=ipsw" -o dev.json
+          row=$(jq -r '[.firmwares[] | select(.version|startswith("16."))][0] | [.version,.buildid,.url] | @tsv' dev.json)
+          url=$(echo "$row" | cut -f3); echo "IPSW $row"
+          python - <<PY
+          from remotezip import RemoteZip
+          z = RemoteZip("$url")
+          for n in ("087-86698-044.dmg", "087-86593-047.dmg"):  # rootfs e cryptex do sistema
+              print("baixando", n, flush=True); z.extract(n, "ipsw")
+          PY
+          mkdir -p bundle cache
+          7z x -y ipsw/087-86698-044.dmg bin/ps -obundle >/dev/null
+          7z x -y ipsw/087-86593-047.dmg 'System/Library/Caches/com.apple.dyld/*' -ocache >/dev/null
+          ls -la bundle/bin cache/System/Library/Caches/com.apple.dyld | head -30
+          rm -rf ipsw
+
+      - name: Dependencias do /bin/ps e ajuda do ipsw
+        run: |
+          ./tools/ipsw macho info bundle/bin/ps 2>&1 | grep -iE "load dylib|LC_LOAD|dylib|uuid" | head -20 || true
+          ./tools/ipsw dyld macho --help 2>&1 | head -40 || true
+
+      - name: Extrair dylibs do cache
+        run: |
+          DSC=$(ls cache/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64 | head -1)
+          echo "DSC=$DSC"
+          ./tools/ipsw dyld info "$DSC" 2>&1 | head -15 || true
+          # dylibs que o ps e a libSystem precisam (reexports da libSystem incluidos)
+          for d in /usr/lib/libSystem.B.dylib /usr/lib/system/libsystem_c.dylib /usr/lib/system/libsystem_kernel.dylib \
+                   /usr/lib/system/libsystem_malloc.dylib /usr/lib/system/libdyld.dylib /usr/lib/system/libsystem_platform.dylib \
+                   /usr/lib/system/libsystem_pthread.dylib /usr/lib/system/libsystem_info.dylib /usr/lib/system/libsystem_m.dylib \
+                   /usr/lib/system/libcompiler_rt.dylib /usr/lib/system/libcopyfile.dylib /usr/lib/system/libcorecrypto.dylib \
+                   /usr/lib/system/libdispatch.dylib /usr/lib/system/libmacho.dylib /usr/lib/system/libremovefile.dylib \
+                   /usr/lib/system/libsystem_asl.dylib /usr/lib/system/libsystem_blocks.dylib /usr/lib/system/libsystem_configuration.dylib \
+                   /usr/lib/system/libsystem_containermanager.dylib /usr/lib/system/libsystem_coreservices.dylib \
+                   /usr/lib/system/libsystem_darwin.dylib /usr/lib/system/libsystem_dnssd.dylib /usr/lib/system/libsystem_featureflags.dylib \
+                   /usr/lib/system/libsystem_networkextension.dylib /usr/lib/system/libsystem_notify.dylib \
+                   /usr/lib/system/libsystem_sandbox.dylib /usr/lib/system/libsystem_secinit.dylib /usr/lib/system/libsystem_symptoms.dylib \
+                   /usr/lib/system/libsystem_trace.dylib /usr/lib/system/libunwind.dylib /usr/lib/system/libxpc.dylib \
+                   /usr/lib/system/libkxld.dylib /usr/lib/system/liblaunch.dylib /usr/lib/system/libquarantine.dylib \
+                   /usr/lib/libc++.1.dylib /usr/lib/libc++abi.dylib /usr/lib/libobjc.A.dylib /usr/lib/libz.1.dylib; do
+            out="bundle$(dirname $d)"; mkdir -p "$out"
+            ./tools/ipsw dyld macho "$DSC" "$d" --extract --output "$out" >/tmp/x.log 2>&1 \
+              && echo "ok   $d" || { echo "FALHA $d"; tail -2 /tmp/x.log; }
+          done
+          find bundle -type f | sort | head -60; du -sh bundle
+
+      - name: Inventario e teste no qemu
+        run: |
+          cd zold-arm-ikernel
+          RUSTFLAGS="-C linker=aarch64-linux-gnu-gcc" cargo build --release --target aarch64-unknown-linux-gnu 2>&1 | tail -2
+          B=../target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel
+          [ -x ../zold-arm-ikernel/target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel ] && B=target/aarch64-unknown-linux-gnu/release/zold-arm-ikernel
+          timeout 120 qemu-aarch64 -L /usr/aarch64-linux-gnu $B --bundle ../bundle --main ../bundle/bin/ps 2>&1 | tail -25 || true
+
+      - name: Cifrar (so se houver chave publica)
+        run: |
+          if [ -s userland/age-recipient.txt ]; then
+            tar -C bundle -c . | age -R userland/age-recipient.txt -o bundle-ios16.tar.age
+            ls -la bundle-ios16.tar.age; echo "ENC=1" >> "$GITHUB_ENV"
+          else
+            echo "sem userland/age-recipient.txt: nada sera publicado"
+          fi
+
+      - name: Publicar artefato CIFRADO
+        if: env.ENC == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-ios16-cifrado
+          path: bundle-ios16.tar.age
+          retention-days: 3
