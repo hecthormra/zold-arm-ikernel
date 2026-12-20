@@ -72,7 +72,11 @@ jobs:
       - name: Descomprimir .dyldlinkedit (decmpfs na resource fork)
         run: |
           L=/tmp/apfs-fuse/3rdparty/lzfse/src
-          gcc -O2 -o decmpfs userland/decmpfs.c -I$L $(ls $L/*.c | grep -v lzfse_main.c)
+          git clone --depth 1 https://github.com/linux-apfs/apfsprogs.git /tmp/apfsprogs
+          find /tmp/apfsprogs -name 'libzbitmap*'
+          ZH=$(find /tmp/apfsprogs -name libzbitmap.h | head -1); ZC=$(find /tmp/apfsprogs -name libzbitmap.c | head -1)
+          grep -n "zbm_\|ZBM_" "$ZH" | head -12
+          gcc -O2 -o decmpfs userland/decmpfs.c "$ZC" -I$L -I$(dirname "$ZH") -I$(dirname "$ZH")/.. $(ls $L/*.c | grep -v lzfse_main.c)
           D=cache/System/Library/Caches/com.apple.dyld
           for f in $D/*.dyldlinkedit; do
             [ -f "$f:com.apple.decmpfs" ] || continue

@@ -7,6 +7,7 @@
 #include "lzfse.h"
 #include "lzfse_internal.h"
 #include "lzvn_decode_base.h"
+#include "libzbitmap.h"
 
 static size_t lzvn_chunk(uint8_t *dst, size_t want, const uint8_t *src, size_t len) {
   lzvn_decoder_state st; memset(&st, 0, sizeof st);
@@ -28,7 +29,7 @@ int main(int argc, char **argv) {
   if (an < 16) { fprintf(stderr, "attr curto (%zu)\n", an); return 2; }
   uint32_t type; uint64_t size; memcpy(&type, a + 4, 4); memcpy(&size, a + 8, 8);
   fprintf(stderr, "decmpfs tipo=%u tamanho=%llu rsrc=%zu\n", type, (unsigned long long)size, rn);
-  if (type != 8 && type != 12) { fprintf(stderr, "tipo %u nao suportado\n", type); return 3; }
+  if (type != 8 && type != 12 && type != 14) { fprintf(stderr, "tipo %u nao suportado\n", type); return 3; }
   size_t nch = (size + 65535) / 65536;
   uint32_t *off = (uint32_t *)r;
   uint8_t *out = malloc(size ? size : 1);
@@ -40,6 +41,11 @@ int main(int argc, char **argv) {
     if (type == 8) {
       if (src[0] == 0x06) { memcpy(out + i * 65536, src + 1, want); got = want; }
       else got = lzvn_chunk(out + i * 65536, want, src, len);
+    } else if (type == 14) {
+      if (src[0] == 0xff) { memcpy(out + i * 65536, src + 1, want); got = want; }
+      else { size_t ol = 0; int rc = zbm_decompress(out + i * 65536, want, src, len, &ol);
+             if (rc) { fprintf(stderr, "zbm chunk %zu rc=%d len=%zu b0=%02x\n", i, rc, len, src[0]); return 6; }
+             got = ol; }
     } else {
       if (src[0] == 0xff) { memcpy(out + i * 65536, src + 1, want); got = want; }
       else got = lzfse_decode_buffer(out + i * 65536, want, src, len, NULL);
